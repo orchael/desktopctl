@@ -723,6 +723,7 @@ func controlPlanePolicy(partition, accountID, stateBucket string) string {
         "ec2:ImportKeyPair",
         "ec2:ModifyImageAttribute",
         "ec2:ModifyInstanceAttribute",
+		"ec2:ModifyVolume",
         "ec2:ModifySubnetAttribute",
         "ec2:ModifyVpcAttribute",
         "ec2:ReleaseAddress",
@@ -734,6 +735,24 @@ func controlPlanePolicy(partition, accountID, stateBucket string) string {
         "ec2:StopInstances",
         "ec2:TerminateInstances"
       ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageDesktopRootDiskAlarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource"
+      ],
+      "Resource": "arn:%[1]s:cloudwatch:*:%[2]s:alarm:desktopctl-*-d-*-root-disk"
+    },
+    {
+      "Sid": "DescribeDesktopRootDiskAlarms",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:DescribeAlarms"],
       "Resource": "*"
     },
     {

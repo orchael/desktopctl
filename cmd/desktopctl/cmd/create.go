@@ -124,7 +124,7 @@ func init() {
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
 	createCmd.Flags().StringVar(&createAMI, "ami", "", "override active AMI ID for this region (optional)")
 	createCmd.Flags().IntVar(&createVolumeSize, "volume-size", 0, "root EBS volume size in GiB (default: "+fmt.Sprintf("%d", config.DefaultVolumeSize)+" for normal desktops, "+fmt.Sprintf("%d", config.DefaultMobileVolumeSize)+" for mobile/AVD; overridden by desktop.volume_size in config)")
-	createCmd.Flags().IntVar(&createSwapSize, "swap-size", 0, "swap file size in GiB (default: min(2× instance memory, 32); 0 = auto; -1 = disable)")
+	createCmd.Flags().IntVar(&createSwapSize, "swap-size", 0, "swap file size in GiB (default: min(instance memory, 16); 0 = auto; -1 = disable)")
 	createCmd.Flags().StringArrayVar(&createAVDs, "avd", nil, "Android Virtual Device to create at boot: name:image[:device] (repeatable; quote the value to protect semicolons, e.g. --avd 'flutter_dev:system-images;android-35;google_apis;x86_64:pixel_6')")
 	createCmd.Flags().BoolVar(&createNestedVirt, "nested-virtualization", false, "enable KVM nested virtualization (requires a supported Intel Nitro instance: c8i, m8i, r8i, c7i, m7i, r7i, i7i)")
 	createCmd.Flags().BoolVar(&createMobile, "mobile", false, "shorthand for Flutter/Android development: enables nested virtualization, sets instance type to "+config.DefaultMobileInstanceType+" (if not overridden in config), and creates a default AVD ("+config.DefaultMobileAVDName+") when no --avd flags are given")
@@ -621,6 +621,19 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 	selectedInstanceType := subnets[0].instanceType
 	req.InstanceType = selectedInstanceType
+	candidateStorage := make([]createStorageSizing, len(subnets))
+	for i, candidate := range subnets {
+		memoryGiB, err := createInstanceMemoryGiB(ctx, cfg.AWS.Region, cfg.AWS.Profile, candidate.instanceType)
+		if err != nil {
+			return err
+		}
+		candidateStorage[i], err = resolveCreateStorage(volumeSize, createSwapSize, memoryGiB)
+		if err != nil {
+			return fmt.Errorf("size storage for %s: %w", candidate.instanceType, err)
+		}
+	}
+	volumeSize = candidateStorage[0].volumeSize
+	swapSizeGB := candidateStorage[0].swapSize
 	subnetID := subnets[0].subnetID
 	costLabel := ""
 	if marketType == store.MarketSpot {
@@ -650,11 +663,6 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "  Estimated cost        : %s\n", costLabel)
 	}
 	fmt.Fprintf(os.Stderr, "  Volume size           : %d GiB (~$%.2f/month EBS gp3 us-east-1)\n", volumeSize, float64(volumeSize)*0.08)
-
-	swapSizeGB, err := resolveSwapSize(createSwapSize, selectedInstanceType, volumeSize)
-	if err != nil {
-		return err
-	}
 
 	// AVDs are only activated when --avd or --mobile is explicitly passed.
 	// Config-file AVDs are ignored on plain desktop creates.
@@ -895,6 +903,28 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	for i, candidate := range subnets {
 		prelaunchedInstanceID := ""
 		if i > 0 {
+			volumeSize = candidateStorage[i].volumeSize
+			if candidateStorage[i].swapSize != bootCfg.SwapSizeGB {
+				bootCfg.SwapSizeGB = candidateStorage[i].swapSize
+				userData, err = provision.RenderCloudInit(bootCfg)
+				if err != nil {
+					lastErr = fmt.Errorf("render fallback cloud-init: %w", err)
+					break
+				}
+				userDataBase64, err = gzipBase64UserData(userData)
+				if err != nil {
+					lastErr = fmt.Errorf("compress fallback cloud-init: %w", err)
+					break
+				}
+			}
+			stackCfg["volumeSize"] = fmt.Sprintf("%d", volumeSize)
+			stackCfg["userDataBase64"] = userDataBase64
+			if err := persistCreateCandidate(ctx, s, desktopID, candidate.instanceType, candidate.subnetID, volumeSize, userDataBase64, bootCfg); err != nil {
+				lastErr = fmt.Errorf("record fallback launch settings: %w", err)
+				break
+			}
+		}
+		if i > 0 {
 			fmt.Fprintf(os.Stderr, "Retrying Spot create with %s in subnet %s", candidate.instanceType, candidate.subnetID)
 			if candidate.az != "" {
 				fmt.Fprintf(os.Stderr, " (%s)", candidate.az)
@@ -970,8 +1000,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "Spot create failed for %s in subnet %s; cleaned up failed attempt before trying the next candidate.\n", candidate.instanceType, candidate.subnetID)
 	}
 	if lastErr != nil {
-		_ = mgr.RecordFailure(ctx, desktopID, "create", lastErr.Error())
-		return finalizeCreateFailure(ctx, s, ws, workspaceReserved, env, createWorkspaceName, desktopID, lastErr, cleanupErr)
+		return finishFailedCreate(ctx, mgr, s, ws, workspaceReserved, env, createWorkspaceName, desktopID, lastErr, cleanupErr)
 	}
 	// Spot capacity fallback may have selected a different launch type or subnet
 	// than the first candidate recorded before provisioning.
@@ -1501,6 +1530,11 @@ func cleanupCreateAttempt(ctx context.Context, runner createDestroyer, ref *pulu
 		return err
 	}
 	return nil
+}
+
+func finishFailedCreate(ctx context.Context, mgr *desktop.Manager, s store.Store, ws store.WorkspaceStore, workspaceReserved bool, env, workspaceName, desktopID string, createErr, cleanupErr error) error {
+	_ = mgr.RecordFailure(ctx, desktopID, "create", createErr.Error())
+	return finalizeCreateFailure(ctx, s, ws, workspaceReserved, env, workspaceName, desktopID, createErr, cleanupErr)
 }
 
 func finalizeCreateFailure(ctx context.Context, s store.Store, ws store.WorkspaceStore, workspaceReserved bool, env, workspaceName, desktopID string, createErr, cleanupErr error) error {
@@ -2175,17 +2209,83 @@ func resolveVolumeSize(cliFlag, configValue int, mobile bool, avds []string) int
 	return config.DefaultVolumeSize
 }
 
+func enforceMemoryVolumeFloor(volumeSize, memoryGiB int) int {
+	if memoryGiB > 16 && volumeSize < 200 {
+		return 200
+	}
+	return volumeSize
+}
+
+type createStorageSizing struct {
+	volumeSize int
+	swapSize   int
+}
+
+func resolveCreateStorage(requestedVolumeSize, requestedSwapSize, memoryGiB int) (createStorageSizing, error) {
+	volumeSize := enforceMemoryVolumeFloor(requestedVolumeSize, memoryGiB)
+	swapSize, err := resolveSwapSizeForMemory(requestedSwapSize, memoryGiB, volumeSize)
+	if err != nil {
+		return createStorageSizing{}, err
+	}
+	return createStorageSizing{volumeSize: volumeSize, swapSize: swapSize}, nil
+}
+
+func persistCreateCandidate(ctx context.Context, s store.Store, desktopID, instanceType, subnetID string, volumeSize int, userDataBase64 string, bootCfg *provision.BootstrapConfig) error {
+	record, err := s.Get(ctx, desktopID)
+	if err != nil {
+		return err
+	}
+	if record.RestoreSpec == nil {
+		return fmt.Errorf("desktop %s has no restore specification", desktopID)
+	}
+	bootstrapJSON, err := json.Marshal(bootCfg)
+	if err != nil {
+		return err
+	}
+	record.InstanceType = instanceType
+	record.RestoreSpec.Config["instanceType"] = instanceType
+	record.RestoreSpec.Config["subnetId"] = subnetID
+	record.RestoreSpec.Config["volumeSize"] = fmt.Sprintf("%d", volumeSize)
+	record.RestoreSpec.Config["userDataBase64"] = userDataBase64
+	record.RestoreSpec.BootstrapJSON = string(bootstrapJSON)
+	return s.Update(ctx, record)
+}
+
+func createInstanceMemoryGiB(ctx context.Context, region, profile, instanceType string) (int, error) {
+	if memoryGiB := provision.InstanceMemoryGiB(instanceType); memoryGiB > 0 {
+		return memoryGiB, nil
+	}
+	awsCfg, err := awsx.LoadConfig(ctx, region, profile)
+	if err != nil {
+		return 0, fmt.Errorf("load AWS config for instance memory: %w", err)
+	}
+	result, err := ec2sdk.NewFromConfig(awsCfg).DescribeInstanceTypes(ctx, &ec2sdk.DescribeInstanceTypesInput{
+		InstanceTypes: []ec2types.InstanceType{ec2types.InstanceType(instanceType)},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("describe memory for %s: %w", instanceType, err)
+	}
+	if len(result.InstanceTypes) != 1 || result.InstanceTypes[0].MemoryInfo == nil || aws.ToInt64(result.InstanceTypes[0].MemoryInfo.SizeInMiB) <= 0 {
+		return 0, fmt.Errorf("memory size unavailable for %s", instanceType)
+	}
+	return int((aws.ToInt64(result.InstanceTypes[0].MemoryInfo.SizeInMiB) + 1023) / 1024), nil
+}
+
 // resolveSwapSize determines the swap file size in GiB.
 //
 // flag values:
 //
 //	-1 — swap disabled (returns 0, no error)
-//	 0 — auto: 2× instance memory, capped at 32 GiB (falls back to 4 GiB for unknown types)
+//	 0 — auto: instance memory, capped at 16 GiB (falls back to 4 GiB for unknown types)
 //	>0 — explicit size in GiB
 //
 // An error is returned when the swap would leave fewer than 20 GiB on the root
 // volume for the OS and application data.
 func resolveSwapSize(flagValue int, instanceType string, volumeSizeGiB int) (int, error) {
+	return resolveSwapSizeForMemory(flagValue, provision.InstanceMemoryGiB(instanceType), volumeSizeGiB)
+}
+
+func resolveSwapSizeForMemory(flagValue, memoryGiB, volumeSizeGiB int) (int, error) {
 	if flagValue < -1 {
 		return 0, fmt.Errorf("invalid --swap-size %d: use -1 to disable swap, 0 for auto, or a positive integer for an explicit size in GiB", flagValue)
 	}
@@ -2194,16 +2294,14 @@ func resolveSwapSize(flagValue int, instanceType string, volumeSizeGiB int) (int
 	}
 	swapSizeGiB := flagValue
 	if swapSizeGiB == 0 {
-		const maxAutoSwapSizeGiB = 32
-		memGiB := provision.InstanceMemoryGiB(instanceType)
-		if memGiB == 0 {
+		if memoryGiB == 0 {
 			// Unknown instance type: default to 4 GiB so swap is still created.
-			memGiB = 4
+			memoryGiB = 4
 		}
-		swapSizeGiB = 2 * memGiB
-		if swapSizeGiB > maxAutoSwapSizeGiB {
-			swapSizeGiB = maxAutoSwapSizeGiB
-		}
+		swapSizeGiB = memoryGiB
+	}
+	if swapSizeGiB > 16 {
+		swapSizeGiB = 16
 	}
 	const minOSReservedGiB = 20
 	if swapSizeGiB+minOSReservedGiB > volumeSizeGiB {

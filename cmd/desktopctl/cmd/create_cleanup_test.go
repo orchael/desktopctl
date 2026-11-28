@@ -6,6 +6,8 @@ import (
 	"io"
 	"testing"
 
+	"github.com/orchael/desktopctl/internal/desktop"
+	"github.com/orchael/desktopctl/internal/provision"
 	"github.com/orchael/desktopctl/internal/pulumi"
 	"github.com/orchael/desktopctl/internal/store"
 )
@@ -30,6 +32,48 @@ type failingDeleteStore struct {
 }
 
 func (s failingDeleteStore) Delete(context.Context, string) error { return s.err }
+
+type failingUpdateStore struct {
+	store.Store
+	err error
+}
+
+func (s failingUpdateStore) Update(context.Context, *store.Desktop) error { return s.err }
+
+func TestFallbackPersistenceFailureReleasesWorkspaceAndRecord(t *testing.T) {
+	ctx := context.Background()
+	const id = "d-0123abcd"
+	const name = "factory-dev"
+	base := store.NewInMemoryStore()
+	if err := base.CreateWorkspace(ctx, &store.Workspace{Environment: "dev", WorkspaceName: name, State: store.WorkspaceStateAvailable}); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.AttachWorkspace(ctx, "dev", name, id, "desktop-one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Create(ctx, &store.Desktop{DesktopID: id, RestoreSpec: &store.RestoreSpec{Config: map[string]string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	s := failingUpdateStore{Store: base, err: errors.New("DynamoDB update failed")}
+	persistErr := persistCreateCandidate(ctx, s, id, "m7i.2xlarge", "subnet-next", 200, "new", &provision.BootstrapConfig{})
+	if !errors.Is(persistErr, s.err) {
+		t.Fatalf("persist error = %v, want %v", persistErr, s.err)
+	}
+	err := finishFailedCreate(ctx, desktop.NewManager(s), s, base, true, "dev", name, id, persistErr, nil)
+	if err == nil {
+		t.Fatal("expected create failure")
+	}
+	if _, err := base.Get(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("fleet record remains after fallback failure: %v", err)
+	}
+	workspace, err := base.GetWorkspace(ctx, "dev", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspace.State != store.WorkspaceStateAvailable || workspace.AttachedDesktopID != "" {
+		t.Fatalf("workspace remains reserved after fallback failure: %+v", workspace)
+	}
+}
 
 func TestFinalizeCreateFailureRetainsRecordOnCleanupOrDeleteFailure(t *testing.T) {
 	ctx := context.Background()
