@@ -908,17 +908,20 @@ func runCreate(cmd *cobra.Command, args []string) error {
 				bootCfg.SwapSizeGB = candidateStorage[i].swapSize
 				userData, err = provision.RenderCloudInit(bootCfg)
 				if err != nil {
-					return fmt.Errorf("render fallback cloud-init: %w", err)
+					lastErr = fmt.Errorf("render fallback cloud-init: %w", err)
+					break
 				}
 				userDataBase64, err = gzipBase64UserData(userData)
 				if err != nil {
-					return fmt.Errorf("compress fallback cloud-init: %w", err)
+					lastErr = fmt.Errorf("compress fallback cloud-init: %w", err)
+					break
 				}
 			}
 			stackCfg["volumeSize"] = fmt.Sprintf("%d", volumeSize)
 			stackCfg["userDataBase64"] = userDataBase64
 			if err := persistCreateCandidate(ctx, s, desktopID, candidate.instanceType, candidate.subnetID, volumeSize, userDataBase64, bootCfg); err != nil {
-				return fmt.Errorf("record fallback launch settings: %w", err)
+				lastErr = fmt.Errorf("record fallback launch settings: %w", err)
+				break
 			}
 		}
 		if i > 0 {
@@ -997,8 +1000,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "Spot create failed for %s in subnet %s; cleaned up failed attempt before trying the next candidate.\n", candidate.instanceType, candidate.subnetID)
 	}
 	if lastErr != nil {
-		_ = mgr.RecordFailure(ctx, desktopID, "create", lastErr.Error())
-		return finalizeCreateFailure(ctx, s, ws, workspaceReserved, env, createWorkspaceName, desktopID, lastErr, cleanupErr)
+		return finishFailedCreate(ctx, mgr, s, ws, workspaceReserved, env, createWorkspaceName, desktopID, lastErr, cleanupErr)
 	}
 	// Spot capacity fallback may have selected a different launch type or subnet
 	// than the first candidate recorded before provisioning.
@@ -1528,6 +1530,11 @@ func cleanupCreateAttempt(ctx context.Context, runner createDestroyer, ref *pulu
 		return err
 	}
 	return nil
+}
+
+func finishFailedCreate(ctx context.Context, mgr *desktop.Manager, s store.Store, ws store.WorkspaceStore, workspaceReserved bool, env, workspaceName, desktopID string, createErr, cleanupErr error) error {
+	_ = mgr.RecordFailure(ctx, desktopID, "create", createErr.Error())
+	return finalizeCreateFailure(ctx, s, ws, workspaceReserved, env, workspaceName, desktopID, createErr, cleanupErr)
 }
 
 func finalizeCreateFailure(ctx context.Context, s store.Store, ws store.WorkspaceStore, workspaceReserved bool, env, workspaceName, desktopID string, createErr, cleanupErr error) error {
