@@ -723,6 +723,7 @@ func controlPlanePolicy(partition, accountID, stateBucket string) string {
         "ec2:ImportKeyPair",
         "ec2:ModifyImageAttribute",
         "ec2:ModifyInstanceAttribute",
+		"ec2:ModifyVolume",
         "ec2:ModifySubnetAttribute",
         "ec2:ModifyVpcAttribute",
         "ec2:ReleaseAddress",

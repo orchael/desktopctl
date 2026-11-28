@@ -64,6 +64,8 @@ func TestControlPlaneRolePolicyIncludesRequiredResources(t *testing.T) {
 	}
 	for _, want := range []string{
 		"arn:aws:secretsmanager:*:*:secret:/desktopctl/*",
+		"arn:aws:ec2:*:123456789012:volume/*",
+		"ec2:ModifyVolume",
 		"arn:aws:cloudwatch:*:123456789012:alarm:desktopctl-*-d-*-root-disk",
 		"cloudwatch:PutMetricAlarm",
 		"cloudwatch:DeleteAlarms",

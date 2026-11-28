@@ -34,8 +34,10 @@ func TestControlPlanePolicyAllowsAMICopy(t *testing.T) {
 	}
 	for _, statement := range policy.Statement {
 		if statement.Sid == "EC2AndPackerControlPlane" {
-			if !slices.Contains(statement.Action, "ec2:CopyImage") {
-				t.Fatal("EC2AndPackerControlPlane must allow ec2:CopyImage for multi-region AMI builds")
+			for _, action := range []string{"ec2:CopyImage", "ec2:ModifyVolume"} {
+				if !slices.Contains(statement.Action, action) {
+					t.Fatalf("EC2AndPackerControlPlane must allow %s", action)
+				}
 			}
 			return
 		}

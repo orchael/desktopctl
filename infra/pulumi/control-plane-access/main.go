@@ -157,6 +157,7 @@ func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, 
 		return "", fmt.Errorf("desktopRoleArn must be an IAM role ARN")
 	}
 	alarmARN := fmt.Sprintf("arn:%s:cloudwatch:*:%s:alarm:desktopctl-*-d-*-root-disk", roleARNParts[1], roleARNParts[4])
+	volumeARN := fmt.Sprintf("arn:%s:ec2:*:%s:volume/*", roleARNParts[1], roleARNParts[4])
 	ddbFleetArn := fmt.Sprintf("arn:aws:dynamodb:*:*:table/%s", fleetTable)
 	ddbAMIArn := fmt.Sprintf("arn:aws:dynamodb:*:*:table/%s", amiTable)
 	secretArn := fmt.Sprintf("arn:aws:secretsmanager:*:*:secret:%s*", secretPrefix)
@@ -200,6 +201,12 @@ func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, 
 				"Effect":   "Allow",
 				"Action":   "ec2:Describe*",
 				"Resource": "*",
+			},
+			{
+				"Sid":      "ResizeDesktopRootVolumes",
+				"Effect":   "Allow",
+				"Action":   "ec2:ModifyVolume",
+				"Resource": volumeARN,
 			},
 			{
 				"Sid":      "EC2FleetLaunch",
