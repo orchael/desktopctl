@@ -152,12 +152,16 @@ func Apply(ctx context.Context, root, operation string, input Request, checkout 
 	return state, save(root, statePath, state)
 }
 
-func save(root, destination string, state Status) error {
+func save(root, destination string, state Status) (resultErr error) {
 	file, err := os.CreateTemp(root, ".state-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 	err = json.NewEncoder(file).Encode(state)
 	if err == nil {
 		err = file.Sync()
