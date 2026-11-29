@@ -91,7 +91,8 @@ func checkoutExecutionRevision(ctx context.Context, path, repository, revision s
 	}
 	for _, args := range [][]string{
 		{"init", "--quiet", "--template="},
-		{"fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules", "--", source.HTTPS(), revision},
+		{"remote", "add", "origin", source.HTTPS()},
+		{"fetch", "--quiet", "--no-tags", "--depth=1", "--no-recurse-submodules", "--", "origin", revision},
 		{"checkout", "--quiet", "--detach", revision},
 	} {
 		if _, err := git(args...); err != nil {
