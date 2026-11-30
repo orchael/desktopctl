@@ -94,5 +94,36 @@ func init() {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"authorityDigest": digest})
 		},
 	}
-	rootCmd.AddCommand(host, work, install, retrieve)
+	probe := &cobra.Command{
+		Use: "execution-isolation-probe", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 25*time.Second)
+			defer cancel()
+			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
+			if err != nil || len(raw) > 4096 {
+				return executionworkspace.ErrIsolationProbe
+			}
+			var request struct {
+				Challenge  string `json:"challenge"`
+				InstanceID string `json:"instanceId"`
+			}
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
+				len(request.Challenge) != 64 || len(request.InstanceID) > 32 {
+				return executionworkspace.ErrIsolationProbe
+			}
+			if err := executionworkspace.ProbeRunIsolation(ctx); err != nil {
+				return err
+			}
+			identity, err := imds.New(imds.Options{EnableFallback: aws.FalseTernary}).GetInstanceIdentityDocument(ctx, nil)
+			if err != nil || identity == nil || identity.InstanceID != request.InstanceID {
+				return executionworkspace.ErrIsolationProbe
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{
+				"challenge": request.Challenge, "instanceId": identity.InstanceID, "accountId": identity.AccountID, "region": identity.Region, "imageId": identity.ImageID,
+			})
+		},
+	}
+	rootCmd.AddCommand(host, work, install, retrieve, probe)
 }

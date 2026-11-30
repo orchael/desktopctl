@@ -14,6 +14,7 @@ run_gid=$(id -g "$run_user")
 [ "$run_uid" -gt 0 ]
 [ "$(id -G "$run_user")" = "$run_gid" ]
 passwd -l "$run_user" >/dev/null
+if [ -d /home/ubuntu ]; then chmod 0700 /home/ubuntu; fi
 sudo -l -U "$run_user" >/dev/null 2>&1 && exit 1
 # Install both rules ahead of any existing outbound accepts. Kernel filtering
 # remains in effect outside the systemd unit as well as within it.
