@@ -47,11 +47,9 @@ func defaultGitIdentity(ctx context.Context, client gitSecrets, region, reposito
 	return []byte(strings.TrimSpace(secret.SSH) + "\n"), nil
 }
 
-// ExecuteStagedGit uses a broker-owned repository and pinned host keys.
-// Only the broker may populate stage. It must never point at the run checkout.
-func ExecuteStagedGit(ctx context.Context, client gitSecrets, region, root string, request GitRequest) error {
-	if !request.valid() || request.Operation == "checkout" || os.Geteuid() != 0 || !protectedGitPath.MatchString(root) || filepath.Clean(root) != root || root == "/" {
-		return ErrGitUnavailable
+func protectedGitStage(root string, request GitRequest) (string, error) {
+	if !request.valid() || os.Geteuid() != 0 || !protectedGitPath.MatchString(root) || filepath.Clean(root) != root || root == "/" {
+		return "", ErrGitUnavailable
 	}
 	stage := filepath.Join(root, request.LeaseID, fmt.Sprint(request.Generation), "objects.git")
 	hosts := filepath.Join(root, "github_known_hosts")
@@ -60,9 +58,22 @@ func ExecuteStagedGit(ctx context.Context, client gitSecrets, region, root strin
 	for _, path := range []string{root, filepath.Dir(filepath.Dir(stage)), filepath.Dir(stage), stage, hosts} {
 		var stat unix.Stat_t
 		if unix.Lstat(path, &stat) != nil || stat.Uid != 0 || stat.Mode&0022 != 0 || stat.Mode&unix.S_IFMT == unix.S_IFLNK {
-			return ErrGitUnavailable
+			return "", ErrGitUnavailable
 		}
 	}
+	return stage, nil
+}
+
+// ExecuteStagedGit uses a broker-owned repository and pinned host keys.
+func ExecuteStagedGit(ctx context.Context, client gitSecrets, region, root string, request GitRequest) error {
+	if request.Operation != "fetch" && request.Operation != "push" {
+		return ErrGitUnavailable
+	}
+	stage, err := protectedGitStage(root, request)
+	if err != nil {
+		return err
+	}
+	hosts := filepath.Join(root, "github_known_hosts")
 	key, err := defaultGitIdentity(ctx, client, region, request.Repository)
 	if err != nil {
 		return ErrGitUnavailable

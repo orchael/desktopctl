@@ -3,6 +3,7 @@ package executionworkspace
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,6 +54,13 @@ func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, regio
 	}
 	return ListenGitBroker(ctx, socket, GitBroker{
 		TransportUID: 0, LedgerRoot: ledger, Fence: fence,
+		Import: func(ctx context.Context, request GitRequest, input io.Reader) error {
+			stage, err := protectedGitStage(stageRoot, request)
+			if err != nil {
+				return err
+			}
+			return ImportStagedCommit(ctx, stage, request.Revision, input)
+		},
 		Execute: func(ctx context.Context, request GitRequest) error {
 			return ExecuteStagedGit(ctx, client, region, stageRoot, request)
 		},

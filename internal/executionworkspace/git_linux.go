@@ -23,16 +23,32 @@ type GitRequest struct {
 	Repository   string `json:"repository"`
 	Branch       string `json:"branch"`
 	Revision     string `json:"revision"`
+	BundleSHA256 string `json:"bundleSha256,omitempty"`
+	BundleBytes  int64  `json:"bundleBytes,omitempty"`
 }
+
+var bundleDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 
 var executionBranch = regexp.MustCompile("^crew/[a-z0-9][a-z0-9-]{0,79}$")
 
 // RunGit exchanges a single validated request with the protected broker.
 // Only an exact success receipt is accepted and broker diagnostics stay private.
 func RunGit(ctx context.Context, request GitRequest, connect func(context.Context) (io.ReadWriteCloser, error)) error {
-	if !request.valid() {
+	if !request.valid() || request.Operation == "import" {
 		return ErrFence
 	}
+	return exchangeGit(ctx, request, nil, connect)
+}
+
+// ImportGit sends a bounded bundle over the authenticated broker transport.
+func ImportGit(ctx context.Context, request GitRequest, bundle io.Reader, connect func(context.Context) (io.ReadWriteCloser, error)) error {
+	if !request.valid() || request.Operation != "import" || bundle == nil {
+		return ErrFence
+	}
+	return exchangeGit(ctx, request, bundle, connect)
+}
+
+func exchangeGit(ctx context.Context, request GitRequest, bundle io.Reader, connect func(context.Context) (io.ReadWriteCloser, error)) error {
 	conn, err := connect(ctx)
 	if err != nil {
 		return ErrGitUnavailable
@@ -40,6 +56,11 @@ func RunGit(ctx context.Context, request GitRequest, connect func(context.Contex
 	defer func() { _ = conn.Close() }()
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return ErrGitUnavailable
+	}
+	if bundle != nil {
+		if _, err := io.CopyN(conn, bundle, request.BundleBytes); err != nil {
+			return ErrGitUnavailable
+		}
 	}
 	var receipt struct {
 		GitRequest
@@ -57,6 +78,13 @@ func RunGit(ctx context.Context, request GitRequest, connect func(context.Contex
 func (request GitRequest) valid() bool {
 	switch request.Operation {
 	case "checkout", "fetch", "push":
+		if request.BundleBytes != 0 || request.BundleSHA256 != "" {
+			return false
+		}
+	case "import":
+		if request.BundleBytes < 1 || request.BundleBytes > maxExecutionBundle || !bundleDigest.MatchString(request.BundleSHA256) {
+			return false
+		}
 	default:
 		return false
 	}

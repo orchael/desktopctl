@@ -2,11 +2,15 @@ package executionworkspace
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -26,6 +30,15 @@ func TestGitBrokerUnixListener(t *testing.T) {
 			return perform(ctx)
 		},
 		Execute: func(context.Context, GitRequest) error { return nil },
+	}
+	var imports atomic.Int32
+	broker.Import = func(_ context.Context, _ GitRequest, input io.Reader) error {
+		data, err := io.ReadAll(input)
+		if err != nil || string(data) != "fixture bundle" {
+			return ErrGitUnavailable
+		}
+		imports.Add(1)
+		return nil
 	}
 	result := make(chan error, 1)
 	go func() { result <- ListenGitBroker(ctx, path, broker) }()
@@ -48,6 +61,23 @@ func TestGitBrokerUnixListener(t *testing.T) {
 	}
 	if err := RunGit(ctx, req, connect); err != nil {
 		t.Fatal(err)
+	}
+	importRequest := req
+	importRequest.RequestID = "44444444-4444-4444-4444-444444444444"
+	importRequest.Operation = "import"
+	importRequest.BundleBytes = int64(len("fixture bundle"))
+	importRequest.BundleSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("fixture bundle")))
+	if err := ImportGit(ctx, importRequest, strings.NewReader("wrong__ bundle"), connect); err != ErrGitUnavailable {
+		t.Fatal("invalid bundle digest admitted")
+	}
+	if err := ImportGit(ctx, importRequest, strings.NewReader("fixture bundle"), connect); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportGit(ctx, importRequest, strings.NewReader("fixture bundle"), connect); err != nil {
+		t.Fatal(err)
+	}
+	if imports.Load() != 1 {
+		t.Fatal("bundle replay executed twice")
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {

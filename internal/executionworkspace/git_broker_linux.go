@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,6 +29,7 @@ type GitBroker struct {
 	LedgerRoot   string
 	Fence        GitFence
 	Execute      GitExecute
+	Import       func(context.Context, GitRequest, io.Reader) error
 }
 
 type gitReceipt struct {
@@ -60,10 +63,13 @@ func (b GitBroker) ServeConn(ctx context.Context, conn *net.UnixConn) {
 }
 
 func (b GitBroker) handle(ctx context.Context, input io.Reader, output io.Writer) {
-	if b.Fence == nil || b.Execute == nil {
+	if b.Fence == nil || b.Execute == nil || !b.privateLedger() {
 		return
 	}
-	raw, err := bufio.NewReader(io.LimitReader(input, 4097)).ReadBytes('\n')
+	buffer := bufio.NewReader(input)
+	header := bufio.NewReader(io.LimitReader(buffer, 4097))
+	raw, err := header.ReadBytes('\n')
+	body := io.MultiReader(header, buffer)
 	if err != nil || len(raw) > 4096 {
 		return
 	}
@@ -76,7 +82,30 @@ func (b GitBroker) handle(ctx context.Context, input io.Reader, output io.Writer
 
 	completed := false
 	if b.Fence(ctx, request, func(held context.Context) error {
-		err := b.executeOnce(held, request)
+		execute := b.Execute
+		if request.Operation == "import" {
+			if b.Import == nil {
+				return ErrGitUnavailable
+			}
+			// A client streams exactly BundleBytes, including on a retry.
+			transfer, err := os.CreateTemp(b.LedgerRoot, ".bundle-")
+			if err != nil {
+				return ErrGitUnavailable
+			}
+			defer func() { _ = transfer.Close(); _ = os.Remove(transfer.Name()) }()
+			digest := sha256.New()
+			if _, err := io.CopyN(io.MultiWriter(transfer, digest), body, request.BundleBytes); err != nil || hex.EncodeToString(digest.Sum(nil)) != request.BundleSHA256 {
+				return ErrGitUnavailable
+			}
+			if _, err := transfer.Seek(0, io.SeekStart); err != nil {
+				return ErrGitUnavailable
+			}
+			execute = func(ctx context.Context, req GitRequest) error {
+				return b.Import(ctx, req, transfer)
+			}
+
+		}
+		err := b.executeOnce(held, request, execute)
 		completed = err == nil
 		return err
 	}) != nil || !completed {
@@ -85,17 +114,9 @@ func (b GitBroker) handle(ctx context.Context, input io.Reader, output io.Writer
 	_ = json.NewEncoder(output).Encode(gitReceipt{GitRequest: request, Version: 1, Completed: true})
 }
 
-func (b GitBroker) executeOnce(ctx context.Context, request GitRequest) error {
+func (b GitBroker) executeOnce(ctx context.Context, request GitRequest, execute GitExecute) error {
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	info, err := os.Lstat(b.LedgerRoot)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return ErrGitUnavailable
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Geteuid()) {
-		return ErrGitUnavailable
 	}
 	ledger := filepath.Join(b.LedgerRoot, request.RequestID)
 	if err := os.Mkdir(ledger, 0700); err != nil {
@@ -116,7 +137,7 @@ func (b GitBroker) executeOnce(ctx context.Context, request GitRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := b.Execute(ctx, request); err != nil {
+	if err := execute(ctx, request); err != nil {
 		return ErrGitUnavailable
 	}
 	file, err := os.CreateTemp(ledger, ".completed-")
@@ -144,4 +165,16 @@ func syncGitDirectory(path string) error {
 	}
 	defer func() { _ = dir.Close() }()
 	return dir.Sync()
+}
+
+func (b GitBroker) privateLedger() bool {
+	info, err := os.Lstat(b.LedgerRoot)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return false
+	}
+	return true
 }
