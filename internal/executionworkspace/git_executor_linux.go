@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type gitSecrets interface {
+type ExecutionSecrets interface {
 	GetSecretValue(context.Context, *secretsmanager.GetSecretValueInput, ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error)
 }
 
@@ -25,7 +25,7 @@ var gitAWSRegion = regexp.MustCompile("^[a-z]{2}-[a-z]+-[0-9]+$")
 
 // defaultGitIdentity reads only the standard owner-scoped Dev secret. The
 // caller is the privileged broker, never the run user or the SSM client.
-func defaultGitIdentity(ctx context.Context, client gitSecrets, region, repository string) ([]byte, error) {
+func defaultGitIdentity(ctx context.Context, client ExecutionSecrets, region, repository string) ([]byte, error) {
 	if !gitAWSRegion.MatchString(region) || !repoPattern.MatchString(repository) {
 		return nil, ErrGitUnavailable
 	}
@@ -65,7 +65,7 @@ func protectedGitStage(root string, request GitRequest) (string, error) {
 }
 
 // ExecuteStagedGit uses a broker-owned repository and pinned host keys.
-func ExecuteStagedGit(ctx context.Context, client gitSecrets, region, root string, request GitRequest) error {
+func ExecuteStagedGit(ctx context.Context, client ExecutionSecrets, region, root string, request GitRequest) error {
 	if request.Operation != "fetch" && request.Operation != "push" {
 		return ErrGitUnavailable
 	}

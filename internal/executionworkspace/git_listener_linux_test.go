@@ -24,10 +24,14 @@ func TestGitBrokerUnixListener(t *testing.T) {
 	path := filepath.Join(root, "broker.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	var expired atomic.Bool
 	broker := GitBroker{
 		TransportUID: uint32(os.Geteuid()),
 		LedgerRoot:   root,
 		Fence: func(ctx context.Context, _ GitRequest, perform func(context.Context) error) error {
+			if expired.Load() {
+				return ErrFence
+			}
 			return perform(ctx)
 		},
 		Execute: func(context.Context, GitRequest) error { return nil },
@@ -95,6 +99,11 @@ func TestGitBrokerUnixListener(t *testing.T) {
 		if checkout.String() != "credential-free fixture bundle" {
 			t.Fatal("unexpected checkout payload")
 		}
+	}
+	expired.Store(true)
+	var denied bytes.Buffer
+	if err := CheckoutGit(ctx, checkoutRequest, &denied, connect); err != ErrGitUnavailable || denied.Len() != 0 {
+		t.Fatal("expired fence returned checkout bytes")
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {

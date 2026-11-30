@@ -84,7 +84,7 @@ Group=root
 UMask=0077
 LimitCORE=0
 ExecStartPre=/usr/bin/test -f /run/desktopctl/execution-isolation-prepared
-ExecStart=/usr/local/libexec/desktopctl-execution-host --config /etc/desktopctl/execution-bootstrap.json
+ExecStart=/usr/local/bin/desktopctl execution-host
 `,
 	}, map[string]string{
 		"path": "/etc/systemd/system/desktopctl-execution-work@.service", "owner": "root:root", "permissions": "0644",
@@ -105,7 +105,7 @@ AmbientCapabilities=
 IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128
 InaccessiblePaths=/run/desktopctl /var/lib/desktopctl/execution-git /etc/desktopctl/execution-bootstrap.json
 ReadWritePaths=/var/lib/desktopctl/execution-work
-ExecStart=/usr/local/libexec/desktopctl-bridge-work %i
+ExecStart=/usr/local/bin/desktopctl execution-bridge-work %i
 `,
 	})
 	rendered, err := json.Marshal(payload)

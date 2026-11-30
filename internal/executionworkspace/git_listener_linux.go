@@ -48,7 +48,7 @@ func ListenGitBroker(ctx context.Context, path string, broker GitBroker) error {
 
 // ListenStagedGitBroker supplies the real fetch/push executor to the listener.
 // The caller must provide a trusted fence and a private, provisioned stage.
-func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, region string, client gitSecrets, fence GitFence) error {
+func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, region string, client ExecutionSecrets, fence GitFence) error {
 	if os.Geteuid() != 0 || client == nil || fence == nil {
 		return ErrGitUnavailable
 	}

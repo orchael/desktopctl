@@ -76,3 +76,24 @@ command. Before reuse, the runtime must stop the previous execution and verify
 process termination; directory cleanup alone cannot terminate a session or
 isolate two processes running as the same host user. No existing SSM policy,
 desktop bootstrap, or daemon configuration is changed by this command.
+
+### Execution host startup
+
+The `execution-v1` profile renders `desktopctl execution-host` and
+`desktopctl execution-bridge-work <lease-id>` units. The host command requires
+a root-owned `0600` configuration with the GitHub, agents, and Bridge references
+under the same Dev owner and region. The work command requires the
+`desktop-execution` UID and GID and kernel `NoNewPrivileges`.
+
+The installed command handlers remain disabled pending a Desktops host
+authority. That authority must authenticate the caller and exact instance, bind
+the request ID to the current tenant, lease generation, workspace, repository,
+branch and operation, and keep the operation fenced until terminal evidence.
+The existing queue callback can bind and complete a recorded SSM command.
+It does not provide the broker a host-authenticated fence held through a Git
+operation.
+
+The same boundary needs a Bridge provider transport that can consume the
+existing `agents` secret from the protected side. The adapter selects supported
+provider fields only. The work process must receive neither the secret document
+nor GitHub, Bridge enrollment, or cloud credentials.
