@@ -172,3 +172,20 @@ func TestExecutionCandidatePreflightRejectsPublicAMI(t *testing.T) {
 		t.Fatalf("candidate rejected: %v", err)
 	}
 }
+
+func TestExecutionCandidateRequiresExplicitBaseAMI(t *testing.T) {
+	previousBinary, previousBase, previousPublic := amiExecutionBinary, amiBaseAMI, amiPublic
+	t.Cleanup(func() {
+		amiExecutionBinary, amiBaseAMI, amiPublic = previousBinary, previousBase, previousPublic
+	})
+	amiExecutionBinary = filepath.Join(t.TempDir(), "desktopctl-linux-amd64")
+	amiBaseAMI = ""
+	amiPublic = false
+	if err := os.WriteFile(amiExecutionBinary, []byte("reviewed fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := runAmiBuild(nil, nil); err == nil || !strings.Contains(err.Error(), "requires --base-ami") {
+		t.Fatalf("expected explicit base AMI error before Packer preflight, got %v", err)
+	}
+}

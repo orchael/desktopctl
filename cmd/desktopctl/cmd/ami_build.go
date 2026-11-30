@@ -55,6 +55,9 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if candidate.BinaryPath != "" && strings.TrimSpace(amiBaseAMI) == "" {
+		return fmt.Errorf("execution-v1 candidate requires --base-ami with the reviewed source AMI ID")
+	}
 	if err := requireTools("packer"); err != nil {
 		return err
 	}
