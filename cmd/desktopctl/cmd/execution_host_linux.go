@@ -125,5 +125,34 @@ func init() {
 			})
 		},
 	}
-	rootCmd.AddCommand(host, work, install, retrieve, probe)
+	receiptKey := &cobra.Command{
+		Use: "execution-receipt-key-probe", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if os.Geteuid() != 0 {
+				return executionworkspace.ErrIsolationProbe
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
+			if err != nil || len(raw) > 4096 {
+				return executionworkspace.ErrIsolationProbe
+			}
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			var binding executionworkspace.ReceiptKeyBinding
+			if decoder.Decode(&binding) != nil || decoder.Decode(new(any)) != io.EOF {
+				return executionworkspace.ErrIsolationProbe
+			}
+			identity, err := imds.New(imds.Options{EnableFallback: aws.FalseTernary}).GetInstanceIdentityDocument(ctx, nil)
+			if err != nil || identity == nil {
+				return executionworkspace.ErrIsolationProbe
+			}
+			proof, err := executionworkspace.ProvisionReceiptKey(ctx, binding, identity.InstanceID, identity.ImageID)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(proof)
+		},
+	}
+	rootCmd.AddCommand(host, work, install, retrieve, probe, receiptKey)
 }
