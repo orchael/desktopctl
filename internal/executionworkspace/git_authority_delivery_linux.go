@@ -33,7 +33,7 @@ type authorityEnvelope struct {
 	Authority HostAuthorityConfig `json:"authority"`
 }
 
-var deliveryPath = regexp.MustCompile(`^/desktopctl/dev/execution-authority/[0-9a-f-]{36}-[A-Za-z0-9]{6}$`)
+var deliveryPath = regexp.MustCompile(`^/desktopctl/dev/execution-authority/[0-9a-f]{12}/[0-9a-f-]{36}-[A-Za-z0-9]{6}$`)
 var accountNumber = regexp.MustCompile(`^[0-9]{12}$`)
 
 // RetrieveExecutionAuthority uses the instance identity and one exact
@@ -42,8 +42,12 @@ func RetrieveExecutionAuthority(ctx context.Context, request AuthorityDelivery, 
 	client ExecutionSecrets, install func(io.Reader) (string, error), now time.Time) (string, error) {
 	prefix := "arn:aws:secretsmanager:" + instance.Region + ":" + instance.AccountID + ":secret:"
 	tail, matched := strings.CutPrefix(request.SecretARN, prefix)
+	organization := strings.ReplaceAll(request.TenantID, "-", "")
+	if len(organization) != 32 {
+		return "", ErrExecutionAuthority
+	}
 	if !matched || !deliveryPath.MatchString(tail) ||
-		!strings.HasPrefix(tail, "/desktopctl/dev/execution-authority/"+request.ProvisionJobID+"-") ||
+		!strings.HasPrefix(tail, "/desktopctl/dev/execution-authority/"+organization[:12]+"/"+request.ProvisionJobID+"-") ||
 		!accountNumber.MatchString(instance.AccountID) || !gitAWSRegion.MatchString(instance.Region) ||
 		request.InstanceID != instance.InstanceID || !hostInstance.MatchString(request.InstanceID) ||
 		!leasePattern.MatchString(request.VersionID) || !leasePattern.MatchString(request.TenantID) ||

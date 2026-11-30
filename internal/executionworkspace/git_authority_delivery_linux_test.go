@@ -21,7 +21,7 @@ func TestAuthorityDeliveryBindsInstanceVersionAndExpiry(t *testing.T) {
 	token := strings.Repeat("x", 43)
 	digest := sha256.Sum256([]byte(token))
 	ref := AuthorityDelivery{
-		SecretARN: "arn:aws:secretsmanager:us-east-1:123456789012:secret:/desktopctl/dev/execution-authority/" + provision + "-AbCdEf",
+		SecretARN: "arn:aws:secretsmanager:us-east-1:123456789012:secret:/desktopctl/dev/execution-authority/111111111111/" + provision + "-AbCdEf",
 		VersionID: provision, TenantID: provision, ProvisionJobID: provision, LeaseID: provision, Generation: 1,
 		InstanceID: identity.InstanceID, AuthorityDigest: hex.EncodeToString(digest[:]),
 	}
