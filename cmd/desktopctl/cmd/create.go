@@ -87,6 +87,7 @@ var (
 	createNPMGitHubScopes        []string
 	createNoNPMGitHubScopes      bool
 	createDesktopProfile         string
+	createBootstrapProfile       string
 	createProfileSecret          string
 	createGitHubSecret           string
 	createNoDNS                  bool
@@ -141,6 +142,7 @@ func init() {
 	createCmd.Flags().StringArrayVar(&createStepCAClients, "step-ca-client", nil, "remote bridgectl client to trust at startup: issuer=<name>,public-key-path=<path>[,required=true] (repeatable; requires step-ca)")
 	createCmd.Flags().StringArrayVar(&createNPMGitHubScopes, "npm-github-scope", nil, "npm package scope to resolve from GitHub Packages on the desktop, e.g. @myorg (repeatable; default: github.npm_github_scopes)")
 	createCmd.Flags().BoolVar(&createNoNPMGitHubScopes, "no-npm-github-scopes", false, "ignore github.npm_github_scopes from config for this desktop")
+	createCmd.Flags().StringVar(&createBootstrapProfile, "bootstrap-profile", "standard", "fresh desktop bootstrap profile (standard|execution-v1); execution-v1 supports only preview until trusted runtime integration is available")
 	createCmd.Flags().StringVar(&createDesktopProfile, "desktop-profile", "", "desktop setup profile owner/repository[:path] (overrides desktop.profile; empty disables it)")
 	createCmd.Flags().StringVar(&createProfileSecret, "profile-secret", "", "AWS Secrets Manager path for the selected desktop profile (overrides desktop.profile_secret)")
 	createCmd.Flags().StringVar(&createGitHubSecret, "github-secret", "", "AWS Secrets Manager path for GitHub clone credentials (required for private SaaS repositories or profiles)")
@@ -152,6 +154,10 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
+	if handled, err := handleCreateBootstrapProfile(cmd, createBootstrapProfile, createPreview, createEnv, cfg.AWS.Region, createOwner); handled {
+		return err
+	}
+
 	allowedPorts, err := encodeAllowedPorts(createAllowPorts)
 	if err != nil {
 		return err

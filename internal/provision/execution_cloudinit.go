@@ -3,6 +3,9 @@ package provision
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
 )
 
 //go:embed execution_isolation.sh
@@ -32,6 +35,79 @@ WantedBy=multi-user.target
 		}},
 		"runcmd": [][]string{{"systemctl", "daemon-reload"}, {"systemctl", "enable", "--now", "desktopctl-execution-isolation.service"}},
 	}
+	rendered, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	return "#cloud-config\n" + string(rendered) + "\n", nil
+}
+
+var executionRegion = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]+$`)
+var executionOwner = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
+
+// RenderExecutionLaunchCloudInit emits the separately selected launch profile.
+// Only the preparation service is enabled. The trusted launcher must start
+// the broker and work units after validating the image and the lease fence.
+func RenderExecutionLaunchCloudInit(environment, region, owner string) (string, error) {
+	if environment != "dev" || !executionRegion.MatchString(region) || !executionOwner.MatchString(owner) {
+		return "", errors.New("execution-v1 preview requires --env dev, a configured AWS region and --github-owner")
+	}
+	prepared, err := RenderExecutionIsolationCloudInit()
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		WriteFiles  []map[string]string `json:"write_files"`
+		RunCommands [][]string          `json:"runcmd"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(prepared, "#cloud-config\n")), &payload); err != nil {
+		return "", err
+	}
+	prefix := "/desktopctl/dev/" + region + "/" + strings.ToLower(owner) + "/"
+	refs, err := json.Marshal(map[string]string{
+		"region": region, "githubSecret": prefix + "github", "agentSecret": prefix + "agents", "bridgeSecret": prefix + "bridgectl",
+	})
+	if err != nil {
+		return "", err
+	}
+	payload.WriteFiles = append(payload.WriteFiles, map[string]string{
+		"path": "/etc/desktopctl/execution-bootstrap.json", "owner": "root:root", "permissions": "0600", "content": string(refs),
+	}, map[string]string{
+		"path": "/etc/systemd/system/desktopctl-execution-broker.service", "owner": "root:root", "permissions": "0644",
+		"content": `[Unit]
+Description=Privileged protected execution broker
+Requires=desktopctl-execution-isolation.service
+After=desktopctl-execution-isolation.service
+[Service]
+User=root
+Group=root
+UMask=0077
+LimitCORE=0
+ExecStartPre=/usr/bin/test -f /run/desktopctl/execution-isolation-prepared
+ExecStart=/usr/local/libexec/desktopctl-execution-host --config /etc/desktopctl/execution-bootstrap.json
+`,
+	}, map[string]string{
+		"path": "/etc/systemd/system/desktopctl-execution-work@.service", "owner": "root:root", "permissions": "0644",
+		"content": `[Unit]
+Description=Isolated Bridge work for execution lease %i
+Requires=desktopctl-execution-broker.service
+After=desktopctl-execution-broker.service
+[Service]
+User=desktop-execution
+Group=desktop-execution
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128
+InaccessiblePaths=/run/desktopctl /var/lib/desktopctl/execution-git /etc/desktopctl/execution-bootstrap.json
+ReadWritePaths=/var/lib/desktopctl/execution-work
+ExecStart=/usr/local/libexec/desktopctl-bridge-work %i
+`,
+	})
 	rendered, err := json.Marshal(payload)
 	if err != nil {
 		return "", err

@@ -27,6 +27,7 @@ for url in http://169.254.169.254/latest/meta-data/ 'http://[fd00:ec2::254]/late
   fi
 done
 install -d -o root -g root -m 0700 /var/lib/desktopctl/execution-git
+install -d -o "$run_uid" -g "$run_gid" -m 0700 /var/lib/desktopctl/execution-work
 # This marker records local setup only. The trusted verifier must still
 # attest the actual launched run process and the privileged broker.
 install -o root -g root -m 0400 /dev/null "$runtime/execution-isolation-prepared"
