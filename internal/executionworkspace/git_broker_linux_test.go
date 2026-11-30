@@ -71,7 +71,8 @@ func TestGitBrokerFencesAndDeduplicates(t *testing.T) {
 	stale = false
 	failed = true
 	req.RequestID = "44444444-4444-4444-4444-444444444444"
-	if invoke(req) != "" || invoke(req) != "" || calls != 2 {
+	firstFailure, retryFailure := invoke(req), invoke(req)
+	if firstFailure != "" || retryFailure != "" || calls != 2 {
 		t.Fatal("uncertain request retried or leaked output")
 	}
 }

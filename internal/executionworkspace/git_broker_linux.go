@@ -38,7 +38,7 @@ type gitReceipt struct {
 // ServeConn processes one authenticated Unix connection. Failures deliberately
 // produce no receipt or diagnostics on the wire.
 func (b GitBroker) ServeConn(ctx context.Context, conn *net.UnixConn) {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return
@@ -123,7 +123,7 @@ func (b GitBroker) executeOnce(ctx context.Context, request GitRequest) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = os.Remove(file.Name()) }()
 	writeErr := json.NewEncoder(file).Encode(request)
 	if writeErr == nil {
 		writeErr = file.Sync()
@@ -142,6 +142,6 @@ func syncGitDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	return dir.Sync()
 }

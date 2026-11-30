@@ -40,7 +40,7 @@ func connectExecutionGitBroker(ctx context.Context) (io.ReadWriteCloser, error) 
 	}
 	socket, err := conn.(*net.UnixConn).SyscallConn()
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, executionworkspace.ErrGitUnavailable
 	}
 	var peer *syscall.Ucred
@@ -50,7 +50,7 @@ func connectExecutionGitBroker(ctx context.Context) (io.ReadWriteCloser, error) 
 	})
 	deadline, _ := ctx.Deadline()
 	if err != nil || peerErr != nil || peer == nil || peer.Uid != 0 || conn.SetDeadline(deadline) != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, executionworkspace.ErrGitUnavailable
 	}
 	return conn, nil

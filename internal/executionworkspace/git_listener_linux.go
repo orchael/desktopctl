@@ -27,7 +27,7 @@ func ListenGitBroker(ctx context.Context, path string, broker GitBroker) error {
 	if err != nil {
 		return ErrGitUnavailable
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	if err := os.Chmod(path, 0600); err != nil {
 		return ErrGitUnavailable
 	}

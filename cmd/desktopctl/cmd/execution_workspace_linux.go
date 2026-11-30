@@ -65,15 +65,15 @@ func checkoutExecutionRevision(ctx context.Context, path, repository, revision s
 	if err != nil {
 		return errors.New("desktop workspace user unavailable")
 	}
-	uid, uidErr := strconv.ParseUint(account.Uid, 10, 32)
-	gid, gidErr := strconv.ParseUint(account.Gid, 10, 32)
-	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
+	uid, uidErr := strconv.Atoi(account.Uid)
+	gid, gidErr := strconv.Atoi(account.Gid)
+	if uidErr != nil || gidErr != nil || uid <= 0 || gid <= 0 || uint64(uid) > 4294967295 || uint64(gid) > 4294967295 {
 		return errors.New("invalid desktop workspace user")
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		return err
 	}
-	if err := os.Chown(path, int(uid), int(gid)); err != nil {
+	if err := os.Chown(path, uid, gid); err != nil {
 		return err
 	}
 	git := func(args ...string) ([]byte, error) {

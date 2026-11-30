@@ -157,7 +157,7 @@ func save(root, destination string, state Status) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() { _ = os.Remove(file.Name()) }()
 	err = json.NewEncoder(file).Encode(state)
 	if err == nil {
 		err = file.Sync()

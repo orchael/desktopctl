@@ -73,7 +73,7 @@ func ExecuteStagedGit(ctx context.Context, client gitSecrets, region, root strin
 		return ErrGitUnavailable
 	}
 	file := os.NewFile(uintptr(fd), "execution-git-key")
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if file.Chmod(0400) != nil {
 		return ErrGitUnavailable
 	}

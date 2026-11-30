@@ -37,7 +37,7 @@ func RunGit(ctx context.Context, request GitRequest, connect func(context.Contex
 	if err != nil {
 		return ErrGitUnavailable
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return ErrGitUnavailable
 	}
