@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"context"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/orchael/desktopctl/internal/executionworkspace"
 	"github.com/spf13/cobra"
 )
@@ -9,7 +12,23 @@ func init() {
 	host := &cobra.Command{
 		Use: "execution-host", Hidden: true, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return executionworkspace.RunExecutionHost(cmd.Context(), "/etc/desktopctl/execution-bootstrap.json", nil, nil)
+			authority, err := executionworkspace.ReadHostAuthority("/etc/desktopctl/execution-authority.json")
+			if err != nil {
+				return err
+			}
+			fence, err := executionworkspace.DesktopsHostFence(authority, nil)
+			if err != nil {
+				return err
+			}
+			return executionworkspace.RunExecutionHost(cmd.Context(), "/etc/desktopctl/execution-bootstrap.json", fence,
+				func(ctx context.Context, region string) (executionworkspace.ExecutionSecrets, error) {
+					cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+					if err != nil {
+						return nil, err
+					}
+					return secretsmanager.NewFromConfig(cfg), nil
+				})
+
 		},
 	}
 	work := &cobra.Command{

@@ -44,20 +44,28 @@ func parseExecutionHostConfig(data []byte) (executionHostConfig, error) {
 	return cfg, nil
 }
 
-func readExecutionHostConfig(path string) (executionHostConfig, error) {
+func readRootPrivateFile(path string) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return executionHostConfig{}, ErrGitUnavailable
+		return nil, ErrGitUnavailable
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer func() { _ = file.Close() }()
 	var stat unix.Stat_t
 	if unix.Fstat(fd, &stat) != nil || stat.Uid != 0 || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0777 != 0600 || stat.Size > 4096 {
-		return executionHostConfig{}, ErrGitUnavailable
+		return nil, ErrGitUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 4097))
 	if err != nil || len(data) > 4096 {
-		return executionHostConfig{}, ErrGitUnavailable
+		return nil, ErrGitUnavailable
+	}
+	return data, nil
+}
+
+func readExecutionHostConfig(path string) (executionHostConfig, error) {
+	data, err := readRootPrivateFile(path)
+	if err != nil {
+		return executionHostConfig{}, err
 	}
 	return parseExecutionHostConfig(data)
 }

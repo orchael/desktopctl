@@ -85,13 +85,20 @@ a root-owned `0600` configuration with the GitHub, agents, and Bridge references
 under the same Dev owner and region. The work command requires the
 `desktop-execution` UID and GID and kernel `NoNewPrivileges`.
 
-The installed command handlers remain disabled pending a Desktops host
-authority. That authority must authenticate the caller and exact instance, bind
-the request ID to the current tenant, lease generation, workspace, repository,
-branch and operation, and keep the operation fenced until terminal evidence.
-The existing queue callback can bind and complete a recorded SSM command.
-It does not provide the broker a host-authenticated fence held through a Git
-operation.
+The host obtains its Desktops HTTPS origin, exact instance ID and bearer
+from root-owned `0600` `/etc/desktopctl/execution-authority.json`.
+Provision that file only through the independently verified image authority.
+The verifier must bind the bearer digest to the active lease generation and
+instance isolation proof. It must keep the bearer out of cloud-init, SSM
+parameters, and the run environment.
+
+The broker calls `executionGitHostBegin` before the operation and
+`executionGitHostFinish` after it returns successfully through the existing
+worker callback endpoint. Both calls bind the exact published command digest
+and a host attempt ID. A lost begin response does not authorize an effect.
+The reservation blocks cleanup until host completion and exact terminal SSM
+evidence agree. The execution profile remains preview-only until authority
+installation and the Bridge work transport are verified.
 
 The same boundary needs a Bridge provider transport that can consume the
 existing `agents` secret from the protected side. The adapter selects supported
