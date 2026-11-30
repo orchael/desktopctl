@@ -1,12 +1,19 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/orchael/desktopctl/internal/executionworkspace"
 	"github.com/spf13/cobra"
+	"io"
+	"os"
+	"time"
 )
 
 func init() {
@@ -50,5 +57,42 @@ func init() {
 			}{Digest: digest})
 		},
 	}
-	rootCmd.AddCommand(host, work, install)
+	retrieve := &cobra.Command{
+		Use: "execution-authority-retrieve", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if os.Geteuid() != 0 {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 40*time.Second)
+			defer cancel()
+			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 4097))
+			if err != nil || len(raw) > 4096 {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			var reference executionworkspace.AuthorityDelivery
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&reference) != nil || decoder.Decode(new(any)) != io.EOF {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			identity, err := imds.New(imds.Options{EnableFallback: aws.FalseTernary}).GetInstanceIdentityDocument(ctx, nil)
+			if err != nil || identity == nil {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			cloud, err := config.LoadDefaultConfig(ctx, config.WithRegion(identity.Region), config.WithCredentialsProvider(ec2rolecreds.New(func(opts *ec2rolecreds.Options) {
+				opts.Client = imds.New(imds.Options{EnableFallback: aws.FalseTernary})
+			})))
+			if err != nil {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			digest, err := executionworkspace.RetrieveExecutionAuthority(ctx, reference, executionworkspace.AuthorityInstance{
+				AccountID: identity.AccountID, Region: identity.Region, InstanceID: identity.InstanceID,
+			}, secretsmanager.NewFromConfig(cloud), executionworkspace.InstallHostAuthority, time.Now())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"authorityDigest": digest})
+		},
+	}
+	rootCmd.AddCommand(host, work, install, retrieve)
 }
