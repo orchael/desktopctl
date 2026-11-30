@@ -158,3 +158,17 @@ func TestRequirePublicAMISharing(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionCandidatePreflightRejectsPublicAMI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktopctl-linux-amd64")
+	if err := os.WriteFile(path, []byte("reviewed fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareExecutionCandidate(path, true); err == nil {
+		t.Fatal("public execution image allowed")
+	}
+	candidate, err := prepareExecutionCandidate(path, false)
+	if err != nil || candidate.BinaryPath != path || len(candidate.SHA256) != 64 {
+		t.Fatalf("candidate rejected: %v", err)
+	}
+}

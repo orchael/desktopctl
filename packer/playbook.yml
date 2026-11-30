@@ -1942,3 +1942,58 @@
           novnc_desktop_version={{ novnc_desktop_version }}
           packages_pre_installed=true
           build_date={{ ansible_date_time.iso8601 }}
+
+    - name: Install and verify the private execution candidate toolchain
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Install the reviewed execution candidate CLI
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') }}"
+            dest: /usr/local/bin/desktopctl
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Hash the installed candidate CLI
+          ansible.builtin.stat:
+            path: /usr/local/bin/desktopctl
+            checksum_algorithm: sha256
+          register: execution_cli_artifact
+
+        - name: Verify the pinned candidate CLI digest
+          ansible.builtin.assert:
+            that:
+              - execution_cli_artifact.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256')
+
+        - name: Locate the execution isolation probe tools
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: true
+          loop:
+            - /usr/bin/sudo
+            - /usr/bin/curl
+            - /usr/sbin/runuser
+            - /usr/sbin/iptables
+            - /usr/sbin/ip6tables
+          register: execution_isolation_tools
+
+        - name: Require executable isolation probe tools
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+              - item.stat.executable
+          loop: "{{ execution_isolation_tools.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Read the execution candidate capability
+          ansible.builtin.command: /usr/local/bin/desktopctl execution-image-capabilities
+          register: execution_cli_capability
+          changed_when: false
+
+        - name: Require the staged execution profile with launch disabled
+          ansible.builtin.assert:
+            that:
+              - (execution_cli_capability.stdout | from_json).protocolVersion == 1
+              - (execution_cli_capability.stdout | from_json).bootstrapProfile == 'execution-v1'
+              - not (execution_cli_capability.stdout | from_json).launchAvailable

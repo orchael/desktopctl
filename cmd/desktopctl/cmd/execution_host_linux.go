@@ -154,5 +154,15 @@ func init() {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(proof)
 		},
 	}
-	rootCmd.AddCommand(host, work, install, retrieve, probe, receiptKey)
+	imageCapabilities := &cobra.Command{
+		Use: "execution-image-capabilities", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+				ProtocolVersion  int    `json:"protocolVersion"`
+				BootstrapProfile string `json:"bootstrapProfile"`
+				LaunchAvailable  bool   `json:"launchAvailable"`
+			}{ProtocolVersion: 1, BootstrapProfile: executionBootstrapProfile, LaunchAvailable: false})
+		},
+	}
+	rootCmd.AddCommand(host, work, install, retrieve, probe, receiptKey, imageCapabilities)
 }

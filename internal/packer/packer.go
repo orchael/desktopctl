@@ -104,6 +104,25 @@ func RegionAMIs(m *Manifest) map[string]string {
 	return result
 }
 
+// ValidateExecutionCandidate checks the manifest from the current Packer run.
+func ValidateExecutionCandidate(manifest *Manifest, candidate ExecutionCandidate) error {
+	valid := false
+	for _, build := range manifest.Builds {
+		if build.PackerRunUUID != manifest.LastRunUUID || build.ArtifactID == "" {
+			continue
+		}
+		if build.CustomData["execution_profile"] != "execution-v1" ||
+			build.CustomData["execution_binary_sha256"] != candidate.SHA256 {
+			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed binary")
+		}
+		valid = true
+	}
+	if !valid {
+		return fmt.Errorf("execution-v1 AMI manifest is missing a current build")
+	}
+	return nil
+}
+
 // ParseVarsFile reads a .pkrvars.hcl file and returns a map of string values.
 // Only simple string assignments of the form  key = "value"  are extracted;
 // other HCL constructs are silently ignored.
@@ -149,6 +168,12 @@ func Init(ctx context.Context, packerDir string, w io.Writer) error {
 	return nil
 }
 
+// ExecutionCandidate pins the isolated bootstrap binary supplied by the reviewed build.
+type ExecutionCandidate struct {
+	BinaryPath string
+	SHA256     string
+}
+
 // Run executes packer build in the given directory.
 // baseAMI is always required; the caller must resolve it before invoking Run.
 // awsProfile is passed to the Amazon builder so it uses the CLI-selected account.
@@ -158,7 +183,7 @@ func Init(ctx context.Context, packerDir string, w io.Writer) error {
 // novncDesktopVersion is the version string extracted from the base novnc-desktop AMI name.
 // subnetID is the subnet for the Packer build instance; pass "" to rely on the default VPC.
 // public controls whether the built AMI has public launch permissions.
-func Run(ctx context.Context, packerDir string, varsFile string, region string, awsProfile string, copyRegions []string, baseAMI string, cliVersion string, desktopWebVersion string, novncDesktopVersion string, subnetID string, public bool, w io.Writer) error {
+func Run(ctx context.Context, packerDir string, varsFile string, region string, awsProfile string, copyRegions []string, baseAMI string, cliVersion string, desktopWebVersion string, novncDesktopVersion string, subnetID string, public bool, w io.Writer, candidate ExecutionCandidate) error {
 	major, err := version.Major(cliVersion)
 	if err != nil {
 		return err
@@ -190,6 +215,10 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	if public {
 		args = append(args, "-var", "ami_public=true")
 	}
+	// Override both variables even for standard builds so a vars file cannot
+	// put an execution image on the ordinary active-AMI path.
+	args = append(args, "-var", "execution_binary="+candidate.BinaryPath,
+		"-var", "execution_binary_sha256="+candidate.SHA256)
 	args = append(args, ".")
 
 	cmd := exec.CommandContext(ctx, "packer", args...)

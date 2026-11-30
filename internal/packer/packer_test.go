@@ -348,7 +348,7 @@ func TestRun_Success(t *testing.T) {
 
 	workDir := t.TempDir()
 	var buf bytes.Buffer
-	if err := Run(context.Background(), workDir, "", "us-east-1", "", nil, "ami-base", "0.0.0", "0.0.0", "20260101-000000", "", false, &buf); err != nil {
+	if err := Run(context.Background(), workDir, "", "us-east-1", "", nil, "ami-base", "0.0.0", "0.0.0", "20260101-000000", "", false, &buf, ExecutionCandidate{}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !strings.Contains(buf.String(), filepath.Join(workDir, "build-logs", "packer-us-east-1-")) {
@@ -369,7 +369,7 @@ func TestRun_Failure(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	var buf bytes.Buffer
-	err := Run(context.Background(), t.TempDir(), "", "us-east-1", "", nil, "ami-base", "0.0.0", "0.0.0", "20260101-000000", "", false, &buf)
+	err := Run(context.Background(), t.TempDir(), "", "us-east-1", "", nil, "ami-base", "0.0.0", "0.0.0", "20260101-000000", "", false, &buf, ExecutionCandidate{})
 	if err == nil {
 		t.Fatal("expected error from Run")
 	}
@@ -390,7 +390,7 @@ func TestRun_WithVarsFileAndPublic(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := Run(context.Background(), workDir, varsFile, "us-west-2", "", nil, "ami-base2", "0.0.0", "0.0.0", "20260101-000000", "", true, &buf); err != nil {
+	if err := Run(context.Background(), workDir, varsFile, "us-west-2", "", nil, "ami-base2", "0.0.0", "0.0.0", "20260101-000000", "", true, &buf, ExecutionCandidate{}); err != nil {
 		t.Fatalf("Run with vars and public: %v", err)
 	}
 }
@@ -405,7 +405,7 @@ func TestRunPassesMajorAndUTCDate(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PACKER_ARGS_FILE", argsPath)
 	var buf bytes.Buffer
-	if err := Run(context.Background(), t.TempDir(), "", "ca-central-1", "marka", []string{"us-east-1", "us-west-2"}, "ami-base", "12.3.4", "12.3.4", "20260710-140357", "", true, &buf); err != nil {
+	if err := Run(context.Background(), t.TempDir(), "", "ca-central-1", "marka", []string{"us-east-1", "us-west-2"}, "ami-base", "12.3.4", "12.3.4", "20260710-140357", "", true, &buf, ExecutionCandidate{}); err != nil {
 		t.Fatal(err)
 	}
 	args, err := os.ReadFile(argsPath)
@@ -429,7 +429,7 @@ func TestRunPassesEmptyCopyRegions(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PACKER_ARGS_FILE", argsPath)
 	var buf bytes.Buffer
-	if err := Run(context.Background(), t.TempDir(), "", "ca-central-1", "", nil, "ami-base", "0.7.0", "0.7.0", "20260710-140357", "", false, &buf); err != nil {
+	if err := Run(context.Background(), t.TempDir(), "", "ca-central-1", "", nil, "ami-base", "0.7.0", "0.7.0", "20260710-140357", "", false, &buf, ExecutionCandidate{}); err != nil {
 		t.Fatal(err)
 	}
 	args, err := os.ReadFile(argsPath)
@@ -446,5 +446,24 @@ func TestPackerBuildLogPath(t *testing.T) {
 	want := filepath.Join("/tmp/packer", "build-logs", "packer-us-east-1-20260902-030405.log")
 	if got != want {
 		t.Errorf("PackerBuildLogPath() = %q, want %q", got, want)
+	}
+}
+
+func TestExecutionCandidateManifestRejectsStaleOrMismatchedArtifacts(t *testing.T) {
+	candidate := ExecutionCandidate{BinaryPath: "/tmp/approved-desktopctl", SHA256: strings.Repeat("a", 64)}
+	manifest := &Manifest{LastRunUUID: "current", Builds: []ManifestBuild{{
+		PackerRunUUID: "older", ArtifactID: "us-east-1:ami-stale",
+		CustomData: map[string]string{"execution_profile": "execution-v1", "execution_binary_sha256": candidate.SHA256},
+	}}}
+	if err := ValidateExecutionCandidate(manifest, candidate); err == nil {
+		t.Fatal("stale manifest accepted")
+	}
+	manifest.Builds[0].PackerRunUUID = "current"
+	if err := ValidateExecutionCandidate(manifest, candidate); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Builds[0].CustomData["execution_binary_sha256"] = strings.Repeat("b", 64)
+	if err := ValidateExecutionCandidate(manifest, candidate); err == nil {
+		t.Fatal("substituted binary accepted")
 	}
 }

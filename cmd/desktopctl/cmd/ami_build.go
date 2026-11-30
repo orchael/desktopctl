@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -21,12 +23,13 @@ import (
 const novncAMIOwner = "819363892004"
 
 var (
-	amiRegions   string
-	amiVarsFile  string
-	amiPackerDir string
-	amiBaseAMI   string
-	amiSubnetID  string
-	amiPublic    bool
+	amiRegions         string
+	amiVarsFile        string
+	amiPackerDir       string
+	amiBaseAMI         string
+	amiSubnetID        string
+	amiPublic          bool
+	amiExecutionBinary string
 )
 
 var amiBuildCmd = &cobra.Command{
@@ -43,15 +46,24 @@ func init() {
 	amiBuildCmd.Flags().StringVar(&amiBaseAMI, "base-ami", "", "explicit source AMI ID in the first build region (skips noVNC AMI lookup)")
 	amiBuildCmd.Flags().StringVar(&amiSubnetID, "subnet-id", "", "subnet for the build instance in the first region (defaults to a foundation subnet or default VPC)")
 	amiBuildCmd.Flags().BoolVar(&amiPublic, "public", false, "make the built AMI publicly accessible")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBinary, "execution-v1-binary", "", "reviewed Linux amd64 desktopctl binary for a private execution-v1 AMI candidate")
 	amiCmd.AddCommand(amiBuildCmd)
 }
 
 func runAmiBuild(cmd *cobra.Command, args []string) error {
+	candidate, err := prepareExecutionCandidate(amiExecutionBinary, amiPublic)
+	if err != nil {
+		return err
+	}
 	if err := requireTools("packer"); err != nil {
 		return err
 	}
 	ctx := context.Background()
 	if os.Getenv("GITHUB_NPM_TOKEN") == "" {
+		if candidate.BinaryPath != "" {
+			return fmt.Errorf("set the protected build-only GITHUB_NPM_TOKEN for an execution-v1 candidate")
+		}
+
 		if cfg.GitHub.GitHubSecret == "" {
 			return fmt.Errorf("run desktopctl setup or set GITHUB_NPM_TOKEN with read:packages scope before building an AMI")
 		}
@@ -85,7 +97,7 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 			}
 		}
 	}
-	amiStore, err := openBuildAMIStore(ctx, amiPublic)
+	amiStore, err := openBuildAMIStore(ctx, amiPublic || candidate.BinaryPath != "")
 	if err != nil {
 		return err
 	}
@@ -113,11 +125,18 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	}
 
 	primaryRegion := regions[0]
-	amiIDs, novncVersion, err := buildAMIForRegions(ctx, absPackerDir, absVarsFile, regions)
+	amiIDs, novncVersion, err := buildAMIForRegions(ctx, absPackerDir, absVarsFile, regions, candidate)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Built in %s and copied to %d additional region(s)\n", primaryRegion, len(regions)-1)
+	if candidate.BinaryPath != "" {
+		for _, region := range regions {
+			fmt.Fprintf(os.Stdout, "%s: %s (private execution-v1 candidate, binary sha256 %s)\n",
+				region, amiIDs[region], candidate.SHA256)
+		}
+		return nil
+	}
 	// Public publisher builds do not need a desktopctl foundation or AMI store.
 	if amiPublic {
 		return finishAMIBuild(ctx, regions, amiIDs, novncVersion, true, nil, cfg, cfgFile, os.Stdout)
@@ -133,6 +152,33 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	}
 
 	return finishAMIBuild(ctx, regions, amiIDs, novncVersion, false, amiStore, cfg, configPath, os.Stderr)
+}
+
+func prepareExecutionCandidate(path string, public bool) (packer.ExecutionCandidate, error) {
+	if path == "" {
+		return packer.ExecutionCandidate{}, nil
+	}
+	if public {
+		return packer.ExecutionCandidate{}, fmt.Errorf("execution-v1 candidates must remain private")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return packer.ExecutionCandidate{}, err
+	}
+	file, err := os.Open(absolute)
+	if err != nil {
+		return packer.ExecutionCandidate{}, fmt.Errorf("open execution-v1 binary: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return packer.ExecutionCandidate{}, fmt.Errorf("execution-v1 binary must be a nonempty regular file")
+	}
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return packer.ExecutionCandidate{}, fmt.Errorf("hash execution-v1 binary: %w", err)
+	}
+	return packer.ExecutionCandidate{BinaryPath: absolute, SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
 func openBuildAMIStore(ctx context.Context, public bool) (store.AMIStore, error) {
@@ -263,7 +309,7 @@ func novncVersionFromAMIName(name string) string {
 	return name[len(novncAMINamePrefix):]
 }
 
-func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions []string) (map[string]string, string, error) {
+func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions []string, candidate packer.ExecutionCandidate) (map[string]string, string, error) {
 	region := regions[0]
 	fmt.Fprintf(os.Stderr, "Building AMI in %s; copying to %v\n", region, regions[1:])
 
@@ -311,12 +357,17 @@ func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions
 		fmt.Fprintf(os.Stderr, "Packer build subnet: %s\n", subnetID)
 	}
 
-	if err := packer.Run(ctx, packerDir, varsFile, region, cfg.AWS.Profile, regions[1:], baseAMI, version.Version, version.DesktopWebVersion, novncDesktopVersion, subnetID, amiPublic, os.Stderr); err != nil {
+	if err := packer.Run(ctx, packerDir, varsFile, region, cfg.AWS.Profile, regions[1:], baseAMI, version.Version, version.DesktopWebVersion, novncDesktopVersion, subnetID, amiPublic, os.Stderr, candidate); err != nil {
 		return nil, "", fmt.Errorf("packer build in %s: %w", region, err)
 	}
 	manifest, err := packer.ParseManifest(filepath.Join(packerDir, "manifest.json"))
 	if err != nil {
 		return nil, "", fmt.Errorf("parse manifest for %s: %w", region, err)
+	}
+	if candidate.BinaryPath != "" {
+		if err := packer.ValidateExecutionCandidate(manifest, candidate); err != nil {
+			return nil, "", err
+		}
 	}
 	amiIDs, err := selectedRegionAMIs(packer.RegionAMIs(manifest), regions)
 	if err != nil {
