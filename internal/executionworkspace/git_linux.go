@@ -30,16 +30,7 @@ var executionBranch = regexp.MustCompile("^crew/[a-z0-9][a-z0-9-]{0,79}$")
 // RunGit exchanges a single validated request with the protected broker.
 // Only an exact success receipt is accepted and broker diagnostics stay private.
 func RunGit(ctx context.Context, request GitRequest, connect func(context.Context) (io.ReadWriteCloser, error)) error {
-	switch request.Operation {
-	case "checkout", "fetch", "push":
-	default:
-		return ErrFence
-	}
-	if !leasePattern.MatchString(request.RequestID) || !leasePattern.MatchString(request.TenantID) ||
-		!leasePattern.MatchString(request.LeaseID) || request.Generation < 1 ||
-		request.WorkspaceRef != fmt.Sprintf("%s:%d", request.LeaseID, request.Generation) ||
-		!repoPattern.MatchString(request.Repository) ||
-		!executionBranch.MatchString(request.Branch) || !revisionPattern.MatchString(request.Revision) {
+	if !request.valid() {
 		return ErrFence
 	}
 	conn, err := connect(ctx)
@@ -61,4 +52,20 @@ func RunGit(ctx context.Context, request GitRequest, connect func(context.Contex
 		return ErrGitUnavailable
 	}
 	return nil
+}
+
+func (request GitRequest) valid() bool {
+	switch request.Operation {
+	case "checkout", "fetch", "push":
+	default:
+		return false
+	}
+	if !leasePattern.MatchString(request.RequestID) || !leasePattern.MatchString(request.TenantID) ||
+		!leasePattern.MatchString(request.LeaseID) || request.Generation < 1 ||
+		request.WorkspaceRef != fmt.Sprintf("%s:%d", request.LeaseID, request.Generation) ||
+		!repoPattern.MatchString(request.Repository) ||
+		!executionBranch.MatchString(request.Branch) || !revisionPattern.MatchString(request.Revision) {
+		return false
+	}
+	return true
 }
