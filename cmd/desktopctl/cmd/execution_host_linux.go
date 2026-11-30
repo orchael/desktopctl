@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/orchael/desktopctl/internal/executionworkspace"
@@ -37,5 +38,17 @@ func init() {
 			return executionworkspace.RunIsolatedBridgeWork(cmd.Context(), args[0], nil)
 		},
 	}
-	rootCmd.AddCommand(host, work)
+	install := &cobra.Command{
+		Use: "execution-authority-install", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			digest, err := executionworkspace.InstallHostAuthority(cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+				Digest string `json:"authorityDigest"`
+			}{Digest: digest})
+		},
+	}
+	rootCmd.AddCommand(host, work, install)
 }
