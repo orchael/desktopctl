@@ -1,11 +1,16 @@
 package executionworkspace
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 )
 
@@ -34,7 +39,7 @@ var executionBranch = regexp.MustCompile("^crew/[a-z0-9][a-z0-9-]{0,79}$")
 // RunGit exchanges a single validated request with the protected broker.
 // Only an exact success receipt is accepted and broker diagnostics stay private.
 func RunGit(ctx context.Context, request GitRequest, connect func(context.Context) (io.ReadWriteCloser, error)) error {
-	if !request.valid() || request.Operation == "import" {
+	if !request.valid() || (request.Operation == "import" || request.Operation == "checkout") {
 		return ErrFence
 	}
 	return exchangeGit(ctx, request, nil, connect)
@@ -96,4 +101,50 @@ func (request GitRequest) valid() bool {
 		return false
 	}
 	return true
+}
+
+// CheckoutGit verifies a bounded bundle before exposing it to the run-side
+// checkout. The transport peer is authenticated by connect.
+func CheckoutGit(ctx context.Context, request GitRequest, output io.Writer, connect func(context.Context) (io.ReadWriteCloser, error)) error {
+	if !request.valid() || request.Operation != "checkout" || output == nil {
+		return ErrFence
+	}
+	conn, err := connect(ctx)
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	defer func() { _ = conn.Close() }()
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		return ErrGitUnavailable
+	}
+	input := bufio.NewReader(conn)
+	raw, err := input.ReadSlice('\n')
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var receipt gitReceipt
+	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF || receipt.Version != 1 ||
+		!receipt.Completed || receipt.GitRequest != request || receipt.ExportBytes < 1 ||
+		receipt.ExportBytes > maxExecutionBundle || !bundleDigest.MatchString(receipt.ExportDigest) {
+		return ErrGitUnavailable
+	}
+	bundle, err := os.CreateTemp("", "desktopctl-checkout-")
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	defer func() { _ = bundle.Close(); _ = os.Remove(bundle.Name()) }()
+	digest := sha256.New()
+	if _, err := io.CopyN(io.MultiWriter(bundle, digest), input, receipt.ExportBytes); err != nil ||
+		hex.EncodeToString(digest.Sum(nil)) != receipt.ExportDigest {
+		return ErrGitUnavailable
+	}
+	if _, err := bundle.Seek(0, io.SeekStart); err != nil {
+		return ErrGitUnavailable
+	}
+	if _, err := io.Copy(output, bundle); err != nil {
+		return ErrGitUnavailable
+	}
+	return nil
 }

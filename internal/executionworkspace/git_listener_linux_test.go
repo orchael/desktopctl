@@ -1,6 +1,7 @@
 package executionworkspace
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -40,6 +41,10 @@ func TestGitBrokerUnixListener(t *testing.T) {
 		imports.Add(1)
 		return nil
 	}
+	broker.Export = func(_ context.Context, _ GitRequest, output io.Writer) error {
+		_, err := io.WriteString(output, "credential-free fixture bundle")
+		return err
+	}
 	result := make(chan error, 1)
 	go func() { result <- ListenGitBroker(ctx, path, broker) }()
 	connect := func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -78,6 +83,18 @@ func TestGitBrokerUnixListener(t *testing.T) {
 	}
 	if imports.Load() != 1 {
 		t.Fatal("bundle replay executed twice")
+	}
+	checkoutRequest := req
+	checkoutRequest.RequestID = "55555555-5555-5555-5555-555555555555"
+	checkoutRequest.Operation = "checkout"
+	for range 2 {
+		var checkout bytes.Buffer
+		if err := CheckoutGit(ctx, checkoutRequest, &checkout, connect); err != nil {
+			t.Fatal(err)
+		}
+		if checkout.String() != "credential-free fixture bundle" {
+			t.Fatal("unexpected checkout payload")
+		}
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {

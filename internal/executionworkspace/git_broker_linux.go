@@ -30,12 +30,15 @@ type GitBroker struct {
 	Fence        GitFence
 	Execute      GitExecute
 	Import       func(context.Context, GitRequest, io.Reader) error
+	Export       func(context.Context, GitRequest, io.Writer) error
 }
 
 type gitReceipt struct {
 	GitRequest
-	Version   int  `json:"version"`
-	Completed bool `json:"completed"`
+	Version      int    `json:"version"`
+	Completed    bool   `json:"completed"`
+	ExportBytes  int64  `json:"exportBytes,omitempty"`
+	ExportDigest string `json:"exportSha256,omitempty"`
 }
 
 // ServeConn processes one authenticated Unix connection. Failures deliberately
@@ -77,6 +80,11 @@ func (b GitBroker) handle(ctx context.Context, input io.Reader, output io.Writer
 	decoder.DisallowUnknownFields()
 	var request GitRequest
 	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || !request.valid() {
+		return
+	}
+
+	if request.Operation == "checkout" {
+		b.checkout(ctx, request, output)
 		return
 	}
 
@@ -177,4 +185,57 @@ func (b GitBroker) privateLedger() bool {
 		return false
 	}
 	return true
+}
+
+// checkout writes the bundle only while the authoritative fence is held.
+func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.Writer) {
+	if b.Export == nil {
+		return
+	}
+	_ = b.Fence(ctx, request, func(held context.Context) error {
+		if err := held.Err(); err != nil {
+			return err
+		}
+		bundle, err := os.CreateTemp(b.LedgerRoot, ".checkout-")
+		if err != nil {
+			return ErrGitUnavailable
+		}
+		defer func() { _ = bundle.Close(); _ = os.Remove(bundle.Name()) }()
+		digest := sha256.New()
+		writer := &checkoutWriter{target: io.MultiWriter(bundle, digest), remaining: maxExecutionBundle}
+		if err := b.Export(held, request, writer); err != nil || writer.remaining == maxExecutionBundle {
+			return ErrGitUnavailable
+		}
+		if _, err := bundle.Seek(0, io.SeekStart); err != nil {
+			return ErrGitUnavailable
+		}
+		if err := b.executeOnce(held, request, func(context.Context, GitRequest) error { return nil }); err != nil {
+			return err
+		}
+		if err := held.Err(); err != nil {
+			return err
+		}
+		receipt := gitReceipt{GitRequest: request, Version: 1, Completed: true, ExportBytes: maxExecutionBundle - writer.remaining, ExportDigest: hex.EncodeToString(digest.Sum(nil))}
+		if err := json.NewEncoder(output).Encode(receipt); err != nil {
+			return ErrGitUnavailable
+		}
+		if _, err := io.CopyN(output, bundle, receipt.ExportBytes); err != nil {
+			return ErrGitUnavailable
+		}
+		return nil
+	})
+}
+
+type checkoutWriter struct {
+	target    io.Writer
+	remaining int64
+}
+
+func (w *checkoutWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.remaining {
+		return 0, ErrGitUnavailable
+	}
+	n, err := w.target.Write(p)
+	w.remaining -= int64(n)
+	return n, err
 }
