@@ -1557,35 +1557,88 @@
         group: root
         mode: "0644"
 
-    - name: Configure npm for GitHub Packages
-      ansible.builtin.copy:
-        content: |
-          @orchael:registry=https://npm.pkg.github.com
-          //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
-        dest: /root/.npmrc
-        owner: root
-        group: root
-        mode: "0600"
-      no_log: true
+    - name: Install the desktop web application from GitHub Packages
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length == 0
+      block:
+        - name: Configure npm for GitHub Packages
+          ansible.builtin.copy:
+            content: |
+              @orchael:registry=https://npm.pkg.github.com
+              //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
+            dest: /root/.npmrc
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
 
-    - name: Install @orchael/desktopctl from GitHub Packages
-      ansible.builtin.shell: |
-        npm install --prefix /opt/desktopctl/web @orchael/desktopctl@{{ desktop_web_version }}
-      args:
-        creates: /opt/desktopctl/web/node_modules/@orchael/desktopctl/server-dist/index.js
+        - name: Install @orchael/desktopctl from GitHub Packages
+          ansible.builtin.shell: |
+            npm install --prefix /opt/desktopctl/web @orchael/desktopctl@{{ desktop_web_version }}
+          args:
+            creates: /opt/desktopctl/web/node_modules/@orchael/desktopctl/server-dist/index.js
 
-    - name: Set ownership of /opt/desktopctl/web
-      ansible.builtin.file:
-        path: /opt/desktopctl/web
-        state: directory
-        owner: ubuntu
-        group: ubuntu
-        recurse: true
+        - name: Set ownership of /opt/desktopctl/web
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            state: directory
+            owner: ubuntu
+            group: ubuntu
+            recurse: true
 
-    - name: Remove npm auth token
-      ansible.builtin.file:
-        path: /root/.npmrc
-        state: absent
+        - name: Remove npm auth token
+          ansible.builtin.file:
+            path: /root/.npmrc
+            state: absent
+
+    - name: Install the reviewed private candidate web application
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length > 0
+      block:
+        - name: Require the private execution candidate tooling
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_REVISION') is match('^[0-9a-f]{40}$')
+
+        - name: Protect the candidate web directory
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Create private temporary directory for web inputs
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: desktopctl-web
+          register: candidate_web_inputs
+
+        - name: Copy and install reviewed inputs
+          block:
+            - name: Copy the local package and lockfile
+              ansible.builtin.copy:
+                src: "{{ lookup('ansible.builtin.env', item.env) }}"
+                dest: "{{ candidate_web_inputs.path }}/{{ item.name }}"
+                mode: "0600"
+              loop:
+                - { env: DESKTOPCTL_EXECUTION_WEB_PACKAGE, name: package.tgz }
+                - { env: DESKTOPCTL_EXECUTION_WEB_LOCKFILE, name: pnpm-lock.yaml }
+
+            - name: Verify and install locked desktop web production inputs
+              ansible.builtin.script: >-
+                files/install-execution-web.sh
+                {{ (candidate_web_inputs.path + '/package.tgz') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE_SHA256') | quote }}
+                {{ (candidate_web_inputs.path + '/pnpm-lock.yaml') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_LOCKFILE_SHA256') | quote }}
+                /opt/desktopctl/web/node_modules/@orchael/desktopctl
+                {{ desktop_web_version | quote }}
+              args:
+                executable: /bin/bash
+          always:
+            - name: Remove temporary desktop web inputs
+              ansible.builtin.file:
+                path: "{{ candidate_web_inputs.path }}"
+                state: absent
 
     - name: Install Amazon CloudWatch agent
       ansible.builtin.shell: |

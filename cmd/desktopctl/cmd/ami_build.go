@@ -23,13 +23,18 @@ import (
 const novncAMIOwner = "819363892004"
 
 var (
-	amiRegions         string
-	amiVarsFile        string
-	amiPackerDir       string
-	amiBaseAMI         string
-	amiSubnetID        string
-	amiPublic          bool
-	amiExecutionBinary string
+	amiRegions                 string
+	amiVarsFile                string
+	amiPackerDir               string
+	amiBaseAMI                 string
+	amiSubnetID                string
+	amiPublic                  bool
+	amiExecutionBinary         string
+	amiExecutionWebPackage     string
+	amiExecutionWebLockfile    string
+	amiExecutionWebPackageSHA  string
+	amiExecutionWebLockfileSHA string
+	amiExecutionWebRevision    string
 )
 
 var amiBuildCmd = &cobra.Command{
@@ -47,6 +52,11 @@ func init() {
 	amiBuildCmd.Flags().StringVar(&amiSubnetID, "subnet-id", "", "subnet for the build instance in the first region (defaults to a foundation subnet or default VPC)")
 	amiBuildCmd.Flags().BoolVar(&amiPublic, "public", false, "make the built AMI publicly accessible")
 	amiBuildCmd.Flags().StringVar(&amiExecutionBinary, "execution-v1-binary", "", "reviewed Linux amd64 desktopctl binary for a private execution-v1 AMI candidate")
+	amiBuildCmd.Flags().StringVar(&amiExecutionWebPackage, "execution-web-package", "", "local pnpm pack tarball for the private execution-v1 candidate")
+	amiBuildCmd.Flags().StringVar(&amiExecutionWebLockfile, "execution-web-lockfile", "", "matching reviewed desktop-web pnpm lockfile")
+	amiBuildCmd.Flags().StringVar(&amiExecutionWebPackageSHA, "execution-web-package-sha256", "", "reviewed desktop-web tarball SHA-256")
+	amiBuildCmd.Flags().StringVar(&amiExecutionWebLockfileSHA, "execution-web-lockfile-sha256", "", "reviewed desktop-web lockfile SHA-256")
+	amiBuildCmd.Flags().StringVar(&amiExecutionWebRevision, "execution-web-revision", "", "reviewed desktopctl source commit for the web package and lockfile")
 	amiCmd.AddCommand(amiBuildCmd)
 }
 
@@ -58,11 +68,19 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	if candidate.BinaryPath != "" && strings.TrimSpace(amiBaseAMI) == "" {
 		return fmt.Errorf("execution-v1 candidate requires --base-ami with the reviewed source AMI ID")
 	}
+	candidate.Web, err = prepareExecutionWeb(candidate.BinaryPath != "", packer.ExecutionWeb{
+		Package: amiExecutionWebPackage, Lockfile: amiExecutionWebLockfile,
+		PackageSHA: amiExecutionWebPackageSHA, LockfileSHA: amiExecutionWebLockfileSHA,
+		Revision: amiExecutionWebRevision,
+	})
+	if err != nil {
+		return err
+	}
 	if err := requireTools("packer"); err != nil {
 		return err
 	}
 	ctx := context.Background()
-	if os.Getenv("GITHUB_NPM_TOKEN") == "" {
+	if candidate.Web.Package == "" && os.Getenv("GITHUB_NPM_TOKEN") == "" {
 		if candidate.BinaryPath != "" {
 			return fmt.Errorf("set the protected build-only GITHUB_NPM_TOKEN for an execution-v1 candidate")
 		}

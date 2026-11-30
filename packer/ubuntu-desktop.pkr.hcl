@@ -128,6 +128,7 @@ variable "desktop_web_version" {
 
 variable "github_npm_token" {
   type        = string
+  default     = ""
   description = "GitHub token with read:packages scope for installing @orchael/desktopctl (set via PKR_VAR_github_npm_token, mapped automatically from GITHUB_NPM_TOKEN by the CLI)"
   sensitive   = true
 }
@@ -201,13 +202,38 @@ variable "execution_binary_sha256" {
   description = "SHA256 of the reviewed execution candidate binary."
 }
 
+variable "execution_web_package" {
+  type    = string
+  default = ""
+}
+
+variable "execution_web_package_sha256" {
+  type    = string
+  default = ""
+}
+
+variable "execution_web_lockfile" {
+  type    = string
+  default = ""
+}
+
+variable "execution_web_lockfile_sha256" {
+  type    = string
+  default = ""
+}
+
+variable "execution_web_revision" {
+  type    = string
+  default = ""
+}
+
 locals {
   execution_candidate = var.execution_binary != ""
 }
 
 source "amazon-ebs" "ubuntu" {
-  ami_name = local.execution_candidate ? "desktopctl-execution-v1-${var.build_date}-{{timestamp}}" : "desktopctl-v${var.desktopctl_major}-${var.build_date}-{{timestamp}}"
-  imds_support = local.execution_candidate ? "v2.0" : null
+  ami_name        = local.execution_candidate ? "desktopctl-execution-v1-${var.build_date}-{{timestamp}}" : "desktopctl-v${var.desktopctl_major}-${var.build_date}-{{timestamp}}"
+  imds_support    = local.execution_candidate ? "v2.0" : null
   ami_description = "desktopctl AMI - novnc-desktop elementary base with desktopctl toolchain"
   instance_type   = "c6i.xlarge"
   region          = var.aws_region
@@ -249,10 +275,14 @@ source "amazon-ebs" "ubuntu" {
     NovncDesktopVersion        = var.novnc_desktop_version
     BaseAMI                    = var.source_ami
     Environment                = "base"
-  }, local.execution_candidate ? {
+    }, local.execution_candidate ? {
     ExecutionProfile      = "execution-v1"
     ExecutionCapability   = "bootstrap-preview-v1"
     ExecutionBinarySHA256 = var.execution_binary_sha256
+    } : {}, local.execution_candidate && var.execution_web_package != "" ? {
+    ExecutionWebPackageSHA256  = var.execution_web_package_sha256
+    ExecutionWebLockfileSHA256 = var.execution_web_lockfile_sha256
+    ExecutionWebRevision       = var.execution_web_revision
   } : {})
 
   ssh_username            = "ubuntu"
@@ -306,6 +336,11 @@ build {
       "DESKTOP_WEB_NPM_TOKEN=${var.github_npm_token}",
       "DESKTOPCTL_EXECUTION_BINARY=${var.execution_binary}",
       "DESKTOPCTL_EXECUTION_BINARY_SHA256=${var.execution_binary_sha256}",
+      "DESKTOPCTL_EXECUTION_WEB_PACKAGE=${var.execution_web_package}",
+      "DESKTOPCTL_EXECUTION_WEB_PACKAGE_SHA256=${var.execution_web_package_sha256}",
+      "DESKTOPCTL_EXECUTION_WEB_LOCKFILE=${var.execution_web_lockfile}",
+      "DESKTOPCTL_EXECUTION_WEB_LOCKFILE_SHA256=${var.execution_web_lockfile_sha256}",
+      "DESKTOPCTL_EXECUTION_WEB_REVISION=${var.execution_web_revision}",
     ]
   }
 
@@ -331,6 +366,9 @@ build {
       novnc_desktop_version         = var.novnc_desktop_version
       execution_profile             = local.execution_candidate ? "execution-v1" : ""
       execution_binary_sha256       = var.execution_binary_sha256
+      execution_web_package_sha256  = var.execution_web_package_sha256
+      execution_web_lockfile_sha256 = var.execution_web_lockfile_sha256
+      execution_web_revision        = var.execution_web_revision
     }
   }
 }

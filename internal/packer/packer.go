@@ -115,6 +115,12 @@ func ValidateExecutionCandidate(manifest *Manifest, candidate ExecutionCandidate
 			build.CustomData["execution_binary_sha256"] != candidate.SHA256 {
 			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed binary")
 		}
+		if candidate.Web.Package != "" &&
+			(build.CustomData["execution_web_package_sha256"] != candidate.Web.PackageSHA ||
+				build.CustomData["execution_web_lockfile_sha256"] != candidate.Web.LockfileSHA ||
+				build.CustomData["execution_web_revision"] != candidate.Web.Revision) {
+			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed desktop-web inputs")
+		}
 		valid = true
 	}
 	if !valid {
@@ -172,6 +178,14 @@ func Init(ctx context.Context, packerDir string, w io.Writer) error {
 type ExecutionCandidate struct {
 	BinaryPath string
 	SHA256     string
+	Web        ExecutionWeb
+}
+
+// ExecutionWeb identifies the reviewed locally packed application and runtime lockfile.
+type ExecutionWeb struct {
+	Package, PackageSHA   string
+	Lockfile, LockfileSHA string
+	Revision              string
 }
 
 // Run executes packer build in the given directory.
@@ -218,12 +232,27 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	// Override both variables even for standard builds so a vars file cannot
 	// put an execution image on the ordinary active-AMI path.
 	args = append(args, "-var", "execution_binary="+candidate.BinaryPath,
-		"-var", "execution_binary_sha256="+candidate.SHA256)
+		"-var", "execution_binary_sha256="+candidate.SHA256,
+		"-var", "execution_web_package="+candidate.Web.Package,
+		"-var", "execution_web_package_sha256="+candidate.Web.PackageSHA,
+		"-var", "execution_web_lockfile="+candidate.Web.Lockfile,
+		"-var", "execution_web_lockfile_sha256="+candidate.Web.LockfileSHA,
+		"-var", "execution_web_revision="+candidate.Web.Revision)
 	args = append(args, ".")
 
 	cmd := exec.CommandContext(ctx, "packer", args...)
 	cmd.Dir = packerDir
 	cmd.Env = packerEnv()
+	if candidate.Web.Package != "" {
+		// Do not expose an inherited package credential to the local artifact build.
+		filtered := cmd.Env[:0]
+		for _, variable := range cmd.Env {
+			if !strings.HasPrefix(variable, "GITHUB_NPM_TOKEN=") && !strings.HasPrefix(variable, "PKR_VAR_github_npm_token=") {
+				filtered = append(filtered, variable)
+			}
+		}
+		cmd.Env = filtered
+	}
 
 	logPath := PackerBuildLogPath(packerDir, region, time.Now().UTC())
 	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {

@@ -85,3 +85,41 @@ build fails:
 - Packer variables: `packer/variables.pkrvars.hcl`
 - Packer Ansible playbook: `packer/playbook.yml`
 - Generated manifest: `packer/manifest.json`
+
+## Local web inputs for private execution candidates
+
+Build the CLI and desktop web artifacts from the same reviewed desktopctl
+commit. Use the pinned Node and pnpm versions from the checkout. The
+standard AMI build continues to install the released package from
+GitHub Packages.
+
+```bash
+cd apps/desktop-web
+corepack pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+corepack pnpm run build
+corepack pnpm run test
+corepack pnpm pack --pack-destination "$artifact_dir"
+```
+
+Record the full source commit and the reviewed SHA-256 values of the CLI,
+the packed tarball, and `apps/desktop-web/pnpm-lock.yaml`. Pass the reviewed
+web inputs explicitly when invoking the private candidate build:
+
+```bash
+desktopctl ami build --regions "$region" --base-ami "$reviewed_base_ami" \
+  --execution-v1-binary "$reviewed_cli" \
+  --execution-web-package "$reviewed_package" \
+  --execution-web-package-sha256 "$reviewed_package_sha256" \
+  --execution-web-lockfile "$reviewed_lockfile" \
+  --execution-web-lockfile-sha256 "$reviewed_lockfile_sha256" \
+  --execution-web-revision "$reviewed_commit"
+```
+
+The CLI checks both web digests before invoking Packer. The build host
+checks both copied digests again and installs production dependencies
+with pnpm 10.27.0, the frozen lockfile, and the public npm registry.
+This path requires public registry access. Compare the recorded source
+commit and digests with the Packer manifest and candidate AMI tags.
+The source commit is supplied by the reviewer, so retain the build record
+that associates it with the reviewed digests. Candidate launch remains
+disabled.

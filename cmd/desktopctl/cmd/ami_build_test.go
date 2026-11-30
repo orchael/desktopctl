@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/orchael/desktopctl/internal/config"
+	"github.com/orchael/desktopctl/internal/packer"
 	"github.com/orchael/desktopctl/internal/store"
 )
 
@@ -187,5 +188,52 @@ func TestExecutionCandidateRequiresExplicitBaseAMI(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if err := runAmiBuild(nil, nil); err == nil || !strings.Contains(err.Error(), "requires --base-ami") {
 		t.Fatalf("expected explicit base AMI error before Packer preflight, got %v", err)
+	}
+}
+
+func TestPrepareExecutionWebRequiresReviewedPrivateInputs(t *testing.T) {
+	dir := t.TempDir()
+	packagePath, lockfilePath := filepath.Join(dir, "package.tgz"), filepath.Join(dir, "pnpm-lock.yaml")
+	for _, path := range []string{packagePath, lockfilePath} {
+		if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	valid := packer.ExecutionWeb{
+		Package: packagePath, PackageSHA: digest,
+		Lockfile: lockfilePath, LockfileSHA: digest,
+		Revision: strings.Repeat("a", 40),
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*packer.ExecutionWeb)
+		want   string
+	}{
+		{"valid", func(_ *packer.ExecutionWeb) {}, ""},
+		{"missing package", func(w *packer.ExecutionWeb) { w.Package = "" }, "package"},
+		{"missing lockfile", func(w *packer.ExecutionWeb) { w.Lockfile = "" }, "lockfile"},
+		{"tampered package", func(w *packer.ExecutionWeb) { w.PackageSHA = strings.Repeat("0", 64) }, "package: SHA-256 mismatch"},
+		{"tampered lockfile", func(w *packer.ExecutionWeb) { w.LockfileSHA = strings.Repeat("0", 64) }, "lockfile: SHA-256 mismatch"},
+		{"missing revision", func(w *packer.ExecutionWeb) { w.Revision = "" }, "reviewed source commit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := valid
+			tc.change(&input)
+			web, err := prepareExecutionWeb(true, input)
+			if tc.want == "" {
+				if err != nil || web != valid {
+					t.Fatalf("valid inputs rejected: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+	if _, err := prepareExecutionWeb(false, valid); err == nil {
+		t.Fatal("standard build accepted local artifacts")
+	}
+	if _, err := prepareExecutionWeb(false, packer.ExecutionWeb{}); err != nil {
+		t.Fatalf("standard registry build rejected: %v", err)
 	}
 }

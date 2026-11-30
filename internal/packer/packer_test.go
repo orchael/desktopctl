@@ -467,3 +467,33 @@ func TestExecutionCandidateManifestRejectsStaleOrMismatchedArtifacts(t *testing.
 		t.Fatal("substituted binary accepted")
 	}
 }
+
+func TestExecutionWebManifestRequiresBothDigestsAndRevision(t *testing.T) {
+	candidate := ExecutionCandidate{BinaryPath: "/reviewed/desktopctl", SHA256: strings.Repeat("a", 64),
+		Web: ExecutionWeb{Package: "/reviewed/web.tgz", PackageSHA: strings.Repeat("b", 64),
+			Lockfile: "/reviewed/pnpm-lock.yaml", LockfileSHA: strings.Repeat("c", 64),
+			Revision: strings.Repeat("d", 40),
+		},
+	}
+	fields := map[string]string{
+		"execution_profile":             "execution-v1",
+		"execution_binary_sha256":       candidate.SHA256,
+		"execution_web_package_sha256":  candidate.Web.PackageSHA,
+		"execution_web_lockfile_sha256": candidate.Web.LockfileSHA,
+		"execution_web_revision":        candidate.Web.Revision,
+	}
+	manifest := &Manifest{LastRunUUID: "current", Builds: []ManifestBuild{{
+		PackerRunUUID: "current", ArtifactID: "us-east-1:ami-candidate", CustomData: fields,
+	}}}
+	if err := ValidateExecutionCandidate(manifest, candidate); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"execution_web_package_sha256", "execution_web_lockfile_sha256", "execution_web_revision"} {
+		value := fields[field]
+		fields[field] = "substituted"
+		if err := ValidateExecutionCandidate(manifest, candidate); err == nil {
+			t.Errorf("accepted substituted %s", field)
+		}
+		fields[field] = value
+	}
+}
