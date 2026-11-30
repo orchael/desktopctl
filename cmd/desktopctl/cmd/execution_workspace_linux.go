@@ -67,7 +67,9 @@ func checkoutExecutionRevision(ctx context.Context, path, repository, revision s
 	}
 	uid, uidErr := strconv.Atoi(account.Uid)
 	gid, gidErr := strconv.Atoi(account.Gid)
-	if uidErr != nil || gidErr != nil || uid <= 0 || gid <= 0 || uint64(uid) > 4294967295 || uint64(gid) > 4294967295 {
+	credentialUID, credentialUIDErr := strconv.ParseUint(account.Uid, 10, 31)
+	credentialGID, credentialGIDErr := strconv.ParseUint(account.Gid, 10, 31)
+	if uidErr != nil || gidErr != nil || credentialUIDErr != nil || credentialGIDErr != nil || uid <= 0 || gid <= 0 {
 		return errors.New("invalid desktop workspace user")
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
@@ -86,7 +88,7 @@ func checkoutExecutionRevision(ctx context.Context, path, repository, revision s
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "GIT_ALLOW_PROTOCOL=https",
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(credentialUID), Gid: uint32(credentialGID)}}
 		return cmd.Output()
 	}
 	for _, args := range [][]string{
