@@ -46,6 +46,8 @@ type gitReceipt struct {
 // produce no receipt or diagnostics on the wire.
 func (b GitBroker) ServeConn(ctx context.Context, conn *net.UnixConn) {
 	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return
@@ -193,7 +195,7 @@ func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.W
 	if b.Export == nil {
 		return
 	}
-	_ = b.Fence(ctx, request, func(held context.Context) error {
+	err := b.Fence(ctx, request, func(held context.Context) error {
 		if err := held.Err(); err != nil {
 			return err
 		}
@@ -227,7 +229,7 @@ func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.W
 		if err := held.Err(); err != nil {
 			return err
 		}
-		receipt := gitReceipt{GitRequest: request, Version: 1, Completed: true, ExportBytes: maxExecutionBundle - writer.remaining, ExportDigest: hex.EncodeToString(digest.Sum(nil))}
+		receipt := gitReceipt{GitRequest: request, Version: 1, ExportBytes: maxExecutionBundle - writer.remaining, ExportDigest: hex.EncodeToString(digest.Sum(nil))}
 		if err := json.NewEncoder(output).Encode(receipt); err != nil {
 			return ErrGitUnavailable
 		}
@@ -236,6 +238,9 @@ func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.W
 		}
 		return nil
 	})
+	if err == nil && ctx.Err() == nil {
+		_ = json.NewEncoder(output).Encode(gitReceipt{GitRequest: request, Version: 1, Completed: true})
+	}
 }
 
 type checkoutWriter struct {

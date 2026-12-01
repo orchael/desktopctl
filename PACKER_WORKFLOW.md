@@ -99,6 +99,7 @@ corepack pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
 corepack pnpm run build
 corepack pnpm run test
 corepack pnpm pack --pack-destination "$artifact_dir"
+cd ../..
 ```
 
 Record the full source commit and the reviewed SHA-256 values of the CLI,

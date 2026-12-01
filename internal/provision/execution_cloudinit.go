@@ -106,7 +106,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 IPAddressDeny=169.254.169.254/32 fd00:ec2::254/128
 InaccessiblePaths=/run/desktopctl /var/lib/desktopctl/execution-git /etc/desktopctl/execution-bootstrap.json
-ReadWritePaths=/var/lib/desktopctl/execution-work
+ReadWritePaths=/var/lib/desktopctl/execution /var/lib/desktopctl/execution-work
 ExecStart=/usr/local/bin/desktopctl execution-bridge-work %i
 `,
 	})

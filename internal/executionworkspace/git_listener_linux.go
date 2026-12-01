@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // ListenGitBroker binds a socket in a private directory owned by the broker.
-// A pre-existing socket is left alone so a second broker cannot replace it.
+// A broker lock prevents concurrent starts. A stale socket can be recovered
+// only after confirming that no listener is accepting connections.
 func ListenGitBroker(ctx context.Context, path string, broker GitBroker) error {
 	if broker.Fence == nil || broker.Execute == nil || broker.TransportUID != uint32(os.Geteuid()) {
 		return ErrGitUnavailable
@@ -22,6 +24,38 @@ func ListenGitBroker(ctx context.Context, path string, broker GitBroker) error {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return ErrGitUnavailable
+	}
+	fd, err := syscall.Open(path+".lock", syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	lock := os.NewFile(uintptr(fd), path+".lock")
+	defer func() { _ = lock.Close() }()
+	lockInfo, err := lock.Stat()
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	lockStat, ok := lockInfo.Sys().(*syscall.Stat_t)
+	if !lockInfo.Mode().IsRegular() || lockInfo.Mode().Perm() != 0600 ||
+		!ok || lockStat.Uid != uint32(os.Geteuid()) ||
+		syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return ErrGitUnavailable
+	}
+	if existing, err := os.Lstat(path); err == nil {
+		owner, ok := existing.Sys().(*syscall.Stat_t)
+		if !ok || existing.Mode()&os.ModeSocket == 0 || existing.Mode().Perm() != 0600 || owner.Uid != uint32(os.Geteuid()) {
+			return ErrGitUnavailable
+		}
+		conn, dialErr := net.DialTimeout("unix", path, 200*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			return ErrGitUnavailable
+		}
+		if !errors.Is(dialErr, syscall.ECONNREFUSED) || os.Remove(path) != nil {
+			return ErrGitUnavailable
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return ErrGitUnavailable
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})

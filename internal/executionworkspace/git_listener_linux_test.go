@@ -25,6 +25,7 @@ func TestGitBrokerUnixListener(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var expired atomic.Bool
+	var finishRejected atomic.Bool
 	broker := GitBroker{
 		TransportUID: uint32(os.Geteuid()),
 		LedgerRoot:   root,
@@ -32,7 +33,13 @@ func TestGitBrokerUnixListener(t *testing.T) {
 			if expired.Load() {
 				return ErrFence
 			}
-			return perform(ctx)
+			if err := perform(ctx); err != nil {
+				return err
+			}
+			if finishRejected.Load() {
+				return ErrFence
+			}
+			return nil
 		},
 		Execute: func(context.Context, GitRequest) error { return nil },
 	}
@@ -100,6 +107,12 @@ func TestGitBrokerUnixListener(t *testing.T) {
 			t.Fatal("unexpected checkout payload")
 		}
 	}
+	finishRejected.Store(true)
+	var unfinished bytes.Buffer
+	if err := CheckoutGit(ctx, checkoutRequest, &unfinished, connect); err != ErrGitUnavailable || unfinished.Len() != 0 {
+		t.Fatal("checkout succeeded before authority completion")
+	}
+	finishRejected.Store(false)
 	expired.Store(true)
 	var denied bytes.Buffer
 	if err := CheckoutGit(ctx, checkoutRequest, &denied, connect); err != ErrGitUnavailable || denied.Len() != 0 {
@@ -108,6 +121,52 @@ func TestGitBrokerUnixListener(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("socket is not private")
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestGitBrokerRecoversStaleSocketWithoutReplacingLiveBroker(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "broker.sock")
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	broker := GitBroker{
+		TransportUID: uint32(os.Geteuid()), LedgerRoot: root,
+		Fence:   func(ctx context.Context, _ GitRequest, run func(context.Context) error) error { return run(ctx) },
+		Execute: func(context.Context, GitRequest) error { return nil },
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- ListenGitBroker(ctx, path, broker) }()
+	var live net.Conn
+	for live == nil {
+		live, err = (&net.Dialer{}).DialContext(ctx, "unix", path)
+		if err != nil {
+			if ctx.Err() != nil {
+				t.Fatal("stale broker socket was not recovered")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	defer live.Close()
+	if err := ListenGitBroker(ctx, path, broker); err != ErrGitUnavailable {
+		t.Fatalf("second broker replaced live socket: %v", err)
 	}
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {

@@ -127,7 +127,7 @@ func CheckoutGit(ctx context.Context, request GitRequest, output io.Writer, conn
 	decoder.DisallowUnknownFields()
 	var receipt gitReceipt
 	if decoder.Decode(&receipt) != nil || decoder.Decode(new(any)) != io.EOF || receipt.Version != 1 ||
-		!receipt.Completed || receipt.GitRequest != request || receipt.ExportBytes < 1 ||
+		receipt.Completed || receipt.GitRequest != request || receipt.ExportBytes < 1 ||
 		receipt.ExportBytes > maxExecutionBundle || !bundleDigest.MatchString(receipt.ExportDigest) {
 		return ErrGitUnavailable
 	}
@@ -142,6 +142,14 @@ func CheckoutGit(ctx context.Context, request GitRequest, output io.Writer, conn
 		return ErrGitUnavailable
 	}
 	if _, err := bundle.Seek(0, io.SeekStart); err != nil {
+		return ErrGitUnavailable
+	}
+	var completion gitReceipt
+	finalDecoder := json.NewDecoder(io.LimitReader(input, 4096))
+	finalDecoder.DisallowUnknownFields()
+	if finalDecoder.Decode(&completion) != nil ||
+		completion.Version != 1 || !completion.Completed || completion.GitRequest != request ||
+		completion.ExportBytes != 0 || completion.ExportDigest != "" {
 		return ErrGitUnavailable
 	}
 	if _, err := io.Copy(output, bundle); err != nil {

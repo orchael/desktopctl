@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -22,6 +24,8 @@ func init() {
 	host := &cobra.Command{
 		Use: "execution-host", Hidden: true, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
 			authority, err := executionworkspace.ReadHostAuthority("/etc/desktopctl/execution-authority.json")
 			if err != nil {
 				return err
@@ -30,7 +34,7 @@ func init() {
 			if err != nil {
 				return err
 			}
-			return executionworkspace.RunExecutionHost(cmd.Context(), "/etc/desktopctl/execution-bootstrap.json", fence,
+			return executionworkspace.RunExecutionHost(ctx, "/etc/desktopctl/execution-bootstrap.json", fence,
 				func(ctx context.Context, region string) (executionworkspace.ExecutionSecrets, error) {
 					cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 					if err != nil {

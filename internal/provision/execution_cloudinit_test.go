@@ -21,7 +21,7 @@ func TestExecutionIsolationProfileIsOptIn(t *testing.T) {
 		t.Fatal("missing preparation files")
 	}
 	script := doc.WriteFiles[0]["content"]
-	for _, required := range []string{"desktop-execution", "--uid-owner", "169.254.169.254", "fd00:ec2::254", "sudo -l -U", "runuser", "-m 0700"} {
+	for _, required := range []string{"desktop-execution", "--uid-owner", "169.254.169.254", "fd00:ec2::254", "sudo -l -U", "runuser", "-m 0700", "-m 0711 /var/lib/desktopctl/execution"} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("missing isolation control %q", required)
 		}

@@ -65,16 +65,22 @@ func protectedGitStage(root string, request GitRequest) (string, error) {
 	return stage, nil
 }
 
-// ExecuteStagedGit uses a broker-owned repository and pinned host keys.
+// ExecuteStagedGit fetches into a temporary broker-owned repository and
+// verifies the exact requested branch head before acknowledging the request.
 func ExecuteStagedGit(ctx context.Context, client ExecutionSecrets, region, root string, request GitRequest) error {
-	if request.Operation != "fetch" && request.Operation != "push" {
+	if request.Operation != "fetch" {
 		return ErrGitUnavailable
 	}
-	stage, err := protectedGitStage(root, request)
-	if err != nil {
-		return err
-	}
-	return runStagedRemoteGit(ctx, client, region, root, stage, request)
+	return withTemporaryGitStage(ctx, root, request, func(stage string) error {
+		if err := runStagedRemoteGit(ctx, client, region, root, stage, request); err != nil {
+			return err
+		}
+		head, err := stagedGit(ctx, stage, "rev-parse", "--verify", "FETCH_HEAD")
+		if err != nil || strings.TrimSpace(string(head)) != request.Revision {
+			return ErrGitUnavailable
+		}
+		return nil
+	})
 }
 
 func runStagedRemoteGit(ctx context.Context, client ExecutionSecrets, region, root, stage string, request GitRequest) error {
