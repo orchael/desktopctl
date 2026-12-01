@@ -191,6 +191,44 @@ func TestExecutionCandidateRequiresExplicitBaseAMI(t *testing.T) {
 	}
 }
 
+func TestExecutionHostPinsRequireExactDigestsAndRevisions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridgectl.deb")
+	if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	revision := strings.Repeat("a", 40)
+	bridge := packer.ExecutionBridge{Package: path, PackageSHA: digest,
+		BinarySHA: strings.Repeat("b", 64), Version: "1.6.0+reviewed", Revision: strings.Repeat("b", 40)}
+	for _, tc := range []struct {
+		name, binary, hash, revision string
+		change                       func(*packer.ExecutionBridge)
+		ok                           bool
+	}{
+		{name: "matching pins", binary: path, hash: digest, revision: revision, ok: true},
+		{name: "missing desktop digest", binary: path, revision: revision},
+		{name: "substituted desktop digest", binary: path, hash: strings.Repeat("c", 64), revision: revision},
+		{name: "substituted package digest", binary: path, hash: digest, revision: revision, change: func(b *packer.ExecutionBridge) { b.PackageSHA = strings.Repeat("c", 64) }},
+		{name: "floating bridge revision", binary: path, hash: digest, revision: revision, change: func(b *packer.ExecutionBridge) { b.Revision = "main" }},
+		{name: "bridge inputs on standard build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pin := bridge
+			if tc.change != nil {
+				tc.change(&pin)
+			}
+			candidate := packer.ExecutionCandidate{BinaryPath: tc.binary, SHA256: digest}
+			err := prepareExecutionHostPins(&candidate, tc.hash, tc.revision, pin)
+			if (err == nil) != tc.ok {
+				t.Fatalf("unexpected pin validation result: %v", err)
+			}
+			if tc.ok && (candidate.Revision != revision || candidate.Bridge != bridge) {
+				t.Fatal("verified pins were not propagated")
+			}
+		})
+	}
+}
+
 func TestPrepareExecutionWebRequiresReviewedPrivateInputs(t *testing.T) {
 	dir := t.TempDir()
 	packagePath, lockfilePath := filepath.Join(dir, "package.tgz"), filepath.Join(dir, "pnpm-lock.yaml")

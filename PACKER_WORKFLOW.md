@@ -108,6 +108,13 @@ web inputs explicitly when invoking the private candidate build:
 ```bash
 desktopctl ami build --regions "$region" --base-ami "$reviewed_base_ami" \
   --execution-v1-binary "$reviewed_cli" \
+  --execution-v1-binary-sha256 "$reviewed_cli_sha256" \
+  --execution-v1-binary-revision "$reviewed_commit" \
+  --execution-bridge-package "$reviewed_bridge_deb" \
+  --execution-bridge-package-sha256 "$reviewed_bridge_deb_sha256" \
+  --execution-bridge-binary-sha256 "$reviewed_bridge_binary_sha256" \
+  --execution-bridge-revision "$reviewed_bridge_commit" \
+  --execution-bridge-version "$reviewed_bridge_deb_version" \
   --execution-web-package "$reviewed_package" \
   --execution-web-package-sha256 "$reviewed_package_sha256" \
   --execution-web-lockfile "$reviewed_lockfile" \
@@ -115,7 +122,30 @@ desktopctl ami build --regions "$region" --base-ami "$reviewed_base_ami" \
   --execution-web-revision "$reviewed_commit"
 ```
 
-The CLI checks both web digests before invoking Packer. The build host
+Use the exact Debian `Version` field for `--execution-bridge-version`. The
+reviewed bridgectl package must include the existing provider installer and
+support files. Build both binaries on Linux amd64 from clean Git checkouts
+with VCS stamping enabled. Check `go version -m` for the expected full
+revision and `vcs.modified=false` before recording artifact digests. The
+packaged web source revision must equal the desktopctl binary's revision.
+
+The CLI checks the desktopctl binary, Bridge package, and both web digests
+before invoking Packer. The execution playbook checks the package digest and
+exact Debian name, version and architecture before installation. Standard
+desktop builds retain the signed apt repository and release pin.
+
+The image build checks both installed executable digests, Go entry-point
+identities, build architecture and clean source stamps. Both binaries must
+implement `execution-image-capabilities` with `protocolVersion: 1`,
+`bootstrapProfile: "execution-v1"` and `launchAvailable: false`. The
+bridgectl capability additionally requires true booleans for `providerAdapter`,
+`ownedWork`, `leaseFence` and `terminationReceipt`. These describe packaged
+components. Runtime authority, containment and readiness are verified
+separately. The current Bridge draft does not yet meet this bake contract.
+The AMI tags and Packer manifest record both revisions, both executable
+digests, the Bridge package digest, and the exact Bridge version.
+
+The build host
 checks both copied digests again and installs production dependencies
 with pnpm 10.27.0, the frozen lockfile, and the public npm registry.
 This path requires public registry access. Compare the recorded source

@@ -25,6 +25,9 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Verify execution image toolchain checks
+        run: PYTHONDONTWRITEBYTECODE=1 python3 packer/files/test-verify-execution-toolchain.py
+
       - name: Run tests with coverage
         # Exclude awsx (pure AWS SDK wrappers) and cmd (entrypoints) from the threshold;
         # those require integration tests against real AWS.

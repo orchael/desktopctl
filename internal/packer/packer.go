@@ -112,7 +112,12 @@ func ValidateExecutionCandidate(manifest *Manifest, candidate ExecutionCandidate
 			continue
 		}
 		if build.CustomData["execution_profile"] != "execution-v1" ||
-			build.CustomData["execution_binary_sha256"] != candidate.SHA256 {
+			build.CustomData["execution_binary_sha256"] != candidate.SHA256 ||
+			build.CustomData["execution_binary_revision"] != candidate.Revision ||
+			build.CustomData["execution_bridge_package_sha256"] != candidate.Bridge.PackageSHA ||
+			build.CustomData["execution_bridge_binary_sha256"] != candidate.Bridge.BinarySHA ||
+			build.CustomData["execution_bridge_revision"] != candidate.Bridge.Revision ||
+			build.CustomData["bridge_version"] != candidate.Bridge.Version {
 			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed binary")
 		}
 		if candidate.Web.Package != "" &&
@@ -178,7 +183,14 @@ func Init(ctx context.Context, packerDir string, w io.Writer) error {
 type ExecutionCandidate struct {
 	BinaryPath string
 	SHA256     string
+	Revision   string
+	Bridge     ExecutionBridge
 	Web        ExecutionWeb
+}
+
+// ExecutionBridge identifies a reviewed package and its installed executable.
+type ExecutionBridge struct {
+	Package, PackageSHA, BinarySHA, Revision, Version string
 }
 
 // ExecutionWeb identifies the reviewed locally packed application and runtime lockfile.
@@ -233,6 +245,12 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	// put an execution image on the ordinary active-AMI path.
 	args = append(args, "-var", "execution_binary="+candidate.BinaryPath,
 		"-var", "execution_binary_sha256="+candidate.SHA256,
+		"-var", "execution_binary_revision="+candidate.Revision,
+		"-var", "execution_bridge_package="+candidate.Bridge.Package,
+		"-var", "execution_bridge_package_sha256="+candidate.Bridge.PackageSHA,
+		"-var", "execution_bridge_binary_sha256="+candidate.Bridge.BinarySHA,
+		"-var", "execution_bridge_revision="+candidate.Bridge.Revision,
+		"-var", "execution_bridge_version="+candidate.Bridge.Version,
 		"-var", "execution_web_package="+candidate.Web.Package,
 		"-var", "execution_web_package_sha256="+candidate.Web.PackageSHA,
 		"-var", "execution_web_lockfile="+candidate.Web.Lockfile,

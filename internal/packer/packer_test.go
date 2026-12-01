@@ -468,6 +468,36 @@ func TestExecutionCandidateManifestRejectsStaleOrMismatchedArtifacts(t *testing.
 	}
 }
 
+func TestExecutionManifestPinsBridgeAndDesktopctlBuildIdentity(t *testing.T) {
+	candidate := ExecutionCandidate{
+		BinaryPath: "/reviewed/desktopctl", SHA256: strings.Repeat("a", 64), Revision: strings.Repeat("b", 40),
+		Bridge: ExecutionBridge{
+			Package: "/reviewed/bridgectl.deb", PackageSHA: strings.Repeat("c", 64),
+			BinarySHA: strings.Repeat("d", 64), Revision: strings.Repeat("e", 40), Version: "1.6.0+reviewed",
+		},
+	}
+	data := map[string]string{
+		"execution_profile": "execution-v1", "execution_binary_sha256": candidate.SHA256,
+		"execution_binary_revision": candidate.Revision, "execution_bridge_package_sha256": candidate.Bridge.PackageSHA,
+		"execution_bridge_binary_sha256": candidate.Bridge.BinarySHA, "execution_bridge_revision": candidate.Bridge.Revision,
+		"bridge_version": candidate.Bridge.Version,
+	}
+	manifest := &Manifest{LastRunUUID: "run", Builds: []ManifestBuild{{PackerRunUUID: "run", ArtifactID: "us-east-1:ami-fixture", CustomData: data}}}
+	if err := ValidateExecutionCandidate(manifest, candidate); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"execution_binary_revision", "execution_bridge_package_sha256", "execution_bridge_binary_sha256", "execution_bridge_revision", "bridge_version"} {
+		t.Run(key, func(t *testing.T) {
+			original := data[key]
+			delete(data, key)
+			if err := ValidateExecutionCandidate(manifest, candidate); err == nil {
+				t.Fatal("missing immutable identity accepted")
+			}
+			data[key] = original
+		})
+	}
+}
+
 func TestExecutionWebManifestRequiresBothDigestsAndRevision(t *testing.T) {
 	candidate := ExecutionCandidate{BinaryPath: "/reviewed/desktopctl", SHA256: strings.Repeat("a", 64),
 		Web: ExecutionWeb{Package: "/reviewed/web.tgz", PackageSHA: strings.Repeat("b", 64),

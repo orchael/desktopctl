@@ -202,6 +202,36 @@ variable "execution_binary_sha256" {
   description = "SHA256 of the reviewed execution candidate binary."
 }
 
+variable "execution_binary_revision" {
+  type    = string
+  default = ""
+}
+
+variable "execution_bridge_package" {
+  type    = string
+  default = ""
+}
+
+variable "execution_bridge_package_sha256" {
+  type    = string
+  default = ""
+}
+
+variable "execution_bridge_binary_sha256" {
+  type    = string
+  default = ""
+}
+
+variable "execution_bridge_revision" {
+  type    = string
+  default = ""
+}
+
+variable "execution_bridge_version" {
+  type    = string
+  default = ""
+}
+
 variable "execution_web_package" {
   type    = string
   default = ""
@@ -229,6 +259,7 @@ variable "execution_web_revision" {
 
 locals {
   execution_candidate = var.execution_binary != ""
+  bridge_version      = local.execution_candidate ? var.execution_bridge_version : var.bridgectl_version
 }
 
 source "amazon-ebs" "ubuntu" {
@@ -262,7 +293,7 @@ source "amazon-ebs" "ubuntu" {
     DesktopctlVersion          = var.desktopctl_version
     DesktopctlMajor            = var.desktopctl_major
     BuildDate                  = var.build_date
-    BridgeVersion              = var.bridgectl_version
+    BridgeVersion              = local.bridge_version
     TailscaleVersion           = var.tailscale_version
     HelmVersion                = var.helm_version
     TerraformVersion           = var.terraform_version
@@ -277,9 +308,13 @@ source "amazon-ebs" "ubuntu" {
     BaseAMI                    = var.source_ami
     Environment                = "base"
     }, local.execution_candidate ? {
-    ExecutionProfile      = "execution-v1"
-    ExecutionCapability   = "bootstrap-preview-v1"
-    ExecutionBinarySHA256 = var.execution_binary_sha256
+    ExecutionProfile             = "execution-v1"
+    ExecutionCapability          = "bootstrap-preview-v1"
+    ExecutionBinarySHA256        = var.execution_binary_sha256
+    ExecutionBinaryRevision      = var.execution_binary_revision
+    ExecutionBridgePackageSHA256 = var.execution_bridge_package_sha256
+    ExecutionBridgeBinarySHA256  = var.execution_bridge_binary_sha256
+    ExecutionBridgeRevision      = var.execution_bridge_revision
     } : {}, local.execution_candidate && var.execution_web_package != "" ? {
     ExecutionWebPackageSHA256  = var.execution_web_package_sha256
     ExecutionWebLockfileSHA256 = var.execution_web_lockfile_sha256
@@ -327,7 +362,7 @@ build {
     galaxy_file          = "${path.root}/requirements.yml"
     galaxy_force_install = true
     extra_arguments = [
-      "--extra-vars", "go_version=${var.go_version} go_sha256=${var.go_sha256} uv_version=${var.uv_version} uv_sha256=${var.uv_sha256} nvm_ref=${var.nvm_ref} pyenv_ref=${var.pyenv_ref} rustup_version=${var.rustup_version} rustup_sha256=${var.rustup_sha256} rust_toolchain_version=${var.rust_toolchain_version} nodejs_version=${var.nodejs_version} awscli_version=${var.awscli_version} awscli_sha256=${var.awscli_sha256} flutter_version=${var.flutter_version} android_cmdline_tools_version=${var.android_cmdline_tools_version} bridgectl_version=${var.bridgectl_version} tailscale_version=${var.tailscale_version} helm_version=${var.helm_version} helm_sha256=${var.helm_sha256} terraform_version=${var.terraform_version} vscode_version=${var.vscode_version} vscode_sha256=${var.vscode_sha256} playwright_version=${var.playwright_version} desktop_web_version=${var.desktop_web_version} novnc_desktop_version=${var.novnc_desktop_version}",
+      "--extra-vars", "go_version=${var.go_version} go_sha256=${var.go_sha256} uv_version=${var.uv_version} uv_sha256=${var.uv_sha256} nvm_ref=${var.nvm_ref} pyenv_ref=${var.pyenv_ref} rustup_version=${var.rustup_version} rustup_sha256=${var.rustup_sha256} rust_toolchain_version=${var.rust_toolchain_version} nodejs_version=${var.nodejs_version} awscli_version=${var.awscli_version} awscli_sha256=${var.awscli_sha256} flutter_version=${var.flutter_version} android_cmdline_tools_version=${var.android_cmdline_tools_version} bridgectl_version=${local.bridge_version} tailscale_version=${var.tailscale_version} helm_version=${var.helm_version} helm_sha256=${var.helm_sha256} terraform_version=${var.terraform_version} vscode_version=${var.vscode_version} vscode_sha256=${var.vscode_sha256} playwright_version=${var.playwright_version} desktop_web_version=${var.desktop_web_version} novnc_desktop_version=${var.novnc_desktop_version}",
     ]
     ansible_env_vars = concat([
       "ANSIBLE_HOST_KEY_CHECKING=False",
@@ -337,6 +372,11 @@ build {
       "DESKTOP_WEB_NPM_TOKEN=${var.github_npm_token}",
       "DESKTOPCTL_EXECUTION_BINARY=${var.execution_binary}",
       "DESKTOPCTL_EXECUTION_BINARY_SHA256=${var.execution_binary_sha256}",
+      "DESKTOPCTL_EXECUTION_BINARY_REVISION=${var.execution_binary_revision}",
+      "DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE=${var.execution_bridge_package}",
+      "DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256=${var.execution_bridge_package_sha256}",
+      "DESKTOPCTL_EXECUTION_BRIDGE_BINARY_SHA256=${var.execution_bridge_binary_sha256}",
+      "DESKTOPCTL_EXECUTION_BRIDGE_REVISION=${var.execution_bridge_revision}",
       "DESKTOPCTL_EXECUTION_WEB_PACKAGE=${var.execution_web_package}",
       "DESKTOPCTL_EXECUTION_WEB_PACKAGE_SHA256=${var.execution_web_package_sha256}",
       "DESKTOPCTL_EXECUTION_WEB_LOCKFILE=${var.execution_web_lockfile}",
@@ -349,27 +389,31 @@ build {
     output     = "manifest.json"
     strip_path = true
     custom_data = {
-      desktopctl_version            = var.desktopctl_version
-      desktopctl_major              = var.desktopctl_major
-      build_date                    = var.build_date
-      bridge_version                = var.bridgectl_version
-      tailscale_version             = var.tailscale_version
-      helm_version                  = var.helm_version
-      terraform_version             = var.terraform_version
-      vscode_version                = var.vscode_version
-      playwright_version            = var.playwright_version
-      go_version                    = var.go_version
-      uv_version                    = var.uv_version
-      flutter_version               = var.flutter_version
-      android_cmdline_tools_version = var.android_cmdline_tools_version
-      base_ami                      = var.source_ami
-      desktop_web_version           = var.desktop_web_version
-      novnc_desktop_version         = var.novnc_desktop_version
-      execution_profile             = local.execution_candidate ? "execution-v1" : ""
-      execution_binary_sha256       = var.execution_binary_sha256
-      execution_web_package_sha256  = var.execution_web_package_sha256
-      execution_web_lockfile_sha256 = var.execution_web_lockfile_sha256
-      execution_web_revision        = var.execution_web_revision
+      desktopctl_version              = var.desktopctl_version
+      desktopctl_major                = var.desktopctl_major
+      build_date                      = var.build_date
+      bridge_version                  = local.bridge_version
+      tailscale_version               = var.tailscale_version
+      helm_version                    = var.helm_version
+      terraform_version               = var.terraform_version
+      vscode_version                  = var.vscode_version
+      playwright_version              = var.playwright_version
+      go_version                      = var.go_version
+      uv_version                      = var.uv_version
+      flutter_version                 = var.flutter_version
+      android_cmdline_tools_version   = var.android_cmdline_tools_version
+      base_ami                        = var.source_ami
+      desktop_web_version             = var.desktop_web_version
+      novnc_desktop_version           = var.novnc_desktop_version
+      execution_profile               = local.execution_candidate ? "execution-v1" : ""
+      execution_binary_sha256         = var.execution_binary_sha256
+      execution_binary_revision       = var.execution_binary_revision
+      execution_bridge_package_sha256 = var.execution_bridge_package_sha256
+      execution_bridge_binary_sha256  = var.execution_bridge_binary_sha256
+      execution_bridge_revision       = var.execution_bridge_revision
+      execution_web_package_sha256    = var.execution_web_package_sha256
+      execution_web_lockfile_sha256   = var.execution_web_lockfile_sha256
+      execution_web_revision          = var.execution_web_revision
     }
   }
 }

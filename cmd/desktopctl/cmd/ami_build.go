@@ -30,6 +30,13 @@ var (
 	amiSubnetID                string
 	amiPublic                  bool
 	amiExecutionBinary         string
+	amiExecutionDesktopSHA     string
+	amiExecutionDesktopRev     string
+	amiExecutionBridge         string
+	amiExecutionBridgeSHA      string
+	amiExecutionBridgeBinSHA   string
+	amiExecutionBridgeRev      string
+	amiExecutionBridgeVersion  string
 	amiExecutionWebPackage     string
 	amiExecutionWebLockfile    string
 	amiExecutionWebPackageSHA  string
@@ -57,6 +64,13 @@ func init() {
 	amiBuildCmd.Flags().StringVar(&amiExecutionWebPackageSHA, "execution-web-package-sha256", "", "reviewed desktop-web tarball SHA-256")
 	amiBuildCmd.Flags().StringVar(&amiExecutionWebLockfileSHA, "execution-web-lockfile-sha256", "", "reviewed desktop-web lockfile SHA-256")
 	amiBuildCmd.Flags().StringVar(&amiExecutionWebRevision, "execution-web-revision", "", "reviewed desktopctl source commit for the web package and lockfile")
+	amiBuildCmd.Flags().StringVar(&amiExecutionDesktopSHA, "execution-v1-binary-sha256", "", "reviewed desktopctl binary SHA-256")
+	amiBuildCmd.Flags().StringVar(&amiExecutionDesktopRev, "execution-v1-binary-revision", "", "reviewed desktopctl Git revision")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBridge, "execution-bridge-package", "", "reviewed local amd64 bridgectl Debian package")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBridgeSHA, "execution-bridge-package-sha256", "", "reviewed bridgectl Debian package SHA-256")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBridgeBinSHA, "execution-bridge-binary-sha256", "", "reviewed installed bridgectl binary SHA-256")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBridgeRev, "execution-bridge-revision", "", "reviewed bridgectl Git revision")
+	amiBuildCmd.Flags().StringVar(&amiExecutionBridgeVersion, "execution-bridge-version", "", "reviewed bridgectl Debian package version")
 	amiCmd.AddCommand(amiBuildCmd)
 }
 
@@ -68,6 +82,12 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	if candidate.BinaryPath != "" && strings.TrimSpace(amiBaseAMI) == "" {
 		return fmt.Errorf("execution-v1 candidate requires --base-ami with the reviewed source AMI ID")
 	}
+	if err := prepareExecutionHostPins(&candidate, amiExecutionDesktopSHA, amiExecutionDesktopRev, packer.ExecutionBridge{
+		Package: amiExecutionBridge, PackageSHA: amiExecutionBridgeSHA, BinarySHA: amiExecutionBridgeBinSHA,
+		Revision: amiExecutionBridgeRev, Version: amiExecutionBridgeVersion,
+	}); err != nil {
+		return err
+	}
 	candidate.Web, err = prepareExecutionWeb(candidate.BinaryPath != "", packer.ExecutionWeb{
 		Package: amiExecutionWebPackage, Lockfile: amiExecutionWebLockfile,
 		PackageSHA: amiExecutionWebPackageSHA, LockfileSHA: amiExecutionWebLockfileSHA,
@@ -75,6 +95,9 @@ func runAmiBuild(cmd *cobra.Command, args []string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if candidate.Web.Package != "" && candidate.Web.Revision != candidate.Revision {
+		return fmt.Errorf("desktop-web and desktopctl execution binary must pin the same source revision")
 	}
 	if err := requireTools("packer"); err != nil {
 		return err

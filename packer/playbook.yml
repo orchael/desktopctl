@@ -1203,6 +1203,7 @@
         that: vscode_cli_version.stdout_lines[0] == (vscode_version | regex_replace('-.*$', ''))
 
     - name: Add bridgectl apt signing key
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.get_url:
         url: https://orchael.github.io/bridgectl/apt/bridgectl-archive-keyring.asc
         dest: /etc/apt/keyrings/bridgectl.asc
@@ -1219,6 +1220,7 @@
       changed_when: false
 
     - name: Add bridgectl apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/bridgectl.list
         content: |
@@ -1226,10 +1228,60 @@
         mode: "0644"
 
     - name: Install bridgectl from signed apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.apt:
         name: "bridgectl={{ bridgectl_version | regex_replace('^v', '') }}"
         state: present
         update_cache: true
+
+    - name: Install the pinned execution bridgectl package
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Require reviewed Bridge package and digest
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256') is match('^[0-9a-f]{64}$')
+
+        - name: Copy the reviewed Debian package
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') }}"
+            dest: /var/tmp/desktopctl-execution-bridgectl.deb
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Hash the copied Debian package
+          ansible.builtin.stat:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            checksum_algorithm: sha256
+          register: execution_bridge_package
+
+        - name: Verify the copied package digest before inspection or installation
+          ansible.builtin.assert:
+            that: execution_bridge_package.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256')
+
+        - name: Read the pinned package identity
+          ansible.builtin.command:
+            argv: [dpkg-deb, --field, /var/tmp/desktopctl-execution-bridgectl.deb, Package, Version, Architecture]
+          register: execution_bridge_metadata
+          changed_when: false
+
+        - name: Require the exact reviewed amd64 package identity
+          ansible.builtin.assert:
+            that:
+              - "'Package: bridgectl' in execution_bridge_metadata.stdout_lines"
+              - "('Version: ' + bridgectl_version) in execution_bridge_metadata.stdout_lines"
+              - "'Architecture: amd64' in execution_bridge_metadata.stdout_lines"
+
+        - name: Install the execution package with its supporting files
+          ansible.builtin.apt:
+            deb: /var/tmp/desktopctl-execution-bridgectl.deb
+
+        - name: Remove the transferred execution package
+          ansible.builtin.file:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            state: absent
 
     - name: Add Tailscale apt signing key
       ansible.builtin.get_url:
@@ -2039,14 +2091,13 @@
           loop_control:
             label: "{{ item.item }}"
 
-        - name: Read the execution candidate capability
-          ansible.builtin.command: /usr/local/bin/desktopctl execution-image-capabilities
-          register: execution_cli_capability
+        - name: Verify installed execution host identities and capability
+          ansible.builtin.script: files/verify-execution-toolchain.py
+          args:
+            executable: /usr/bin/python3
+          environment:
+            EXECUTION_DESKTOPCTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256') }}"
+            EXECUTION_DESKTOPCTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_REVISION') }}"
+            EXECUTION_BRIDGECTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_BINARY_SHA256') }}"
+            EXECUTION_BRIDGECTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_REVISION') }}"
           changed_when: false
-
-        - name: Require the staged execution profile with launch disabled
-          ansible.builtin.assert:
-            that:
-              - (execution_cli_capability.stdout | from_json).protocolVersion == 1
-              - (execution_cli_capability.stdout | from_json).bootstrapProfile == 'execution-v1'
-              - not (execution_cli_capability.stdout | from_json).launchAvailable
