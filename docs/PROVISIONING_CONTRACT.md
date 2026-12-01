@@ -104,3 +104,32 @@ The same boundary needs a Bridge provider transport that can consume the
 existing `agents` secret from the protected side. The adapter selects supported
 provider fields only. The work process must receive neither the secret document
 nor GitHub, Bridge enrollment, or cloud credentials.
+
+## Isolated Codex inference
+
+The desktopctl host relay accepts HTTP `POST /v1/responses` on a dedicated
+Unix listener supplied by the privileged launcher. It authenticates Linux
+`SO_PEERCRED` against the dedicated `desktop-execution` UID. The launcher
+supplies the approved model, workspace UUID and prepared lease generation.
+Bridge must hold an authoritative provider fence for each call and cancel the
+call context on lease loss. The relay confirms the persisted checkout matches
+the exact repository and base revision before retrieving the account's
+default `agents` secret. Only `OPENAI_API_KEY` is used, in the authorization
+header of a fixed HTTPS request. The agent receives no provider credentials.
+
+Codex app-server 0.166.0 supports a custom Responses provider over HTTP with
+`requires_openai_auth=false`, `supports_websockets=false`, no `env_key` and
+web search disabled. A completed turn with that configuration was verified
+against a disposable loopback Responses fixture in an empty Codex home.
+Bridge must supply a lease-private adapter from that HTTP endpoint to the
+authenticated Unix socket. An ordinary shared loopback listener does not
+authenticate the run identity. The production work entry point stays closed
+until Bridge supplies that adapter and the held fence.
+
+The bounded relay accepts text and local tool calls. It requires
+`store:false` and `stream:true`, buffers the bounded response until a
+successful completion, and rejects redirects, hosted tools and provider
+error bodies. The trusted preflight uses a constant prompt and requires
+completed text output. Provider capability alone does not establish runtime
+readiness. The protected launcher must also verify the app-server path,
+containment and termination contract.
