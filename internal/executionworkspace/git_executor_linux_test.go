@@ -3,10 +3,12 @@ package executionworkspace
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -60,5 +62,21 @@ func TestVerifyPushedRemoteHeadUsesExactRefAndRevision(t *testing.T) {
 		matchesRemoteHead(output, revision, ref+"-other") ||
 		matchesRemoteHead(append(append([]byte{}, output...), output...), revision, ref) {
 		t.Fatal("provider proof accepted a stale, substituted or ambiguous ref")
+	}
+}
+
+func TestBoundGitProcessStopsDescendantsOnCancellation(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "survived")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", `(sleep 0.4; touch "$MARKER") & wait`) //nolint:gosec
+	command.Env = []string{"PATH=/usr/bin:/bin", "MARKER=" + marker}
+	start := time.Now()
+	if _, err := runBoundGitProcess(command, true); err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("cancelled Git process did not stop promptly: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("Git child survived cancellation: %v", err)
 	}
 }

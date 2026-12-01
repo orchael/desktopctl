@@ -11,6 +11,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  execution-root-tests:
+    name: Execution root isolation tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build isolated test binary
+        run: go test -c -o /tmp/desktopctl-executionworkspace-root.test ./internal/executionworkspace
+      - name: Verify cross-UID boundaries as root
+        run: >-
+          sudo -n /tmp/desktopctl-executionworkspace-root.test -test.v
+          -test.run '^(TestProtectedCheckoutAndPushStagingAcrossUIDs|TestCleanupProtectedGitStagesPreservesOtherGenerations|TestExecutionUIDCannotTraverseBrokerDirectory)$'
+
   go:
     name: Go test
     runs-on: ubuntu-latest

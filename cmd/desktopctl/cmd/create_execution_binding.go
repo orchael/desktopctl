@@ -28,6 +28,7 @@ type executionCreateBinding struct {
 	ImageID        string `json:"imageId"`
 	ImageOwner     string `json:"imageOwner"`
 	BinarySHA      string `json:"binarySha256"`
+	BridgeVersion  string `json:"bridgeVersion"`
 	Repository     string `json:"repository"`
 	BaseRevision   string `json:"baseRevision"`
 	InstanceType   string `json:"instanceType"`
@@ -47,6 +48,7 @@ func parseExecutionCreateBinding(raw, org, env, ami, owner, desktopID, instanceT
 		b.LeaseID == b.WorkspaceID || !executionCreateUUID.MatchString(b.ProvisionRunID) || !executionCreateUUID.MatchString(b.ProfileID) ||
 		b.Generation < 1 || b.ImageID != ami || !executionCreateAMI.MatchString(ami) ||
 		!executionCreateAccount.MatchString(b.ImageOwner) || !executionCreateSHA.MatchString(b.BinarySHA) ||
+		!executionDebVersion.MatchString(b.BridgeVersion) ||
 		!hasRepo || repoOwner != owner || !executionRepoName.MatchString(name) || name == "." || name == ".." ||
 		!executionBaseRevision.MatchString(b.BaseRevision) || !executionCreateDesktop.MatchString(desktopID) ||
 		instanceType == "" || b.InstanceType != instanceType {
@@ -62,7 +64,8 @@ func (b executionCreateBinding) verifyAMI(info *awsx.AMIInfo) error {
 	if info == nil || info.ID != b.ImageID || info.OwnerID != b.ImageOwner ||
 		info.Public || info.State != "available" || info.Architecture != "x86_64" || info.IMDSSupport != "v2.0" ||
 		!executionCreateAMIName.MatchString(info.Name) || info.Tags["ExecutionProfile"] != executionBootstrapProfile ||
-		info.Tags["ExecutionCapability"] != "bootstrap-preview-v1" || info.Tags["ExecutionBinarySHA256"] != b.BinarySHA {
+		info.Tags["ExecutionCapability"] != "bootstrap-preview-v1" || info.Tags["ExecutionBinarySHA256"] != b.BinarySHA ||
+		info.Tags["BridgeVersion"] != b.BridgeVersion {
 		return errors.New("execution candidate AMI does not match the reviewed private image")
 	}
 	return nil

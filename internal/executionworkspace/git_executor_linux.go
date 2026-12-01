@@ -3,6 +3,7 @@ package executionworkspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -122,23 +125,52 @@ func runStagedRemoteGit(ctx context.Context, client ExecutionSecrets, region, ro
 	default:
 		return ErrGitUnavailable
 	}
-	run := func(args ...string) *exec.Cmd {
+	run := func(capture bool, args ...string) ([]byte, error) {
 		command := exec.CommandContext(ctx, "/usr/bin/git", args...) //nolint:gosec
 		command.Dir = "/"
 		command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=ssh", "GIT_SSH_COMMAND=" + ssh}
-		return command
+		return runBoundGitProcess(command, capture)
 	}
-	if run(args...).Run() != nil {
+	if _, err := run(false, args...); err != nil {
 		return ErrGitUnavailable
 	}
 	if request.Operation == "push_verified" {
 		ref := "refs/heads/" + request.Branch
-		output, err := run("ls-remote", "--exit-code", "--refs", "--", remote, ref).Output()
+		output, err := run(true, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
 		if err != nil || !matchesRemoteHead(output, request.Revision, ref) {
 			return ErrGitUnavailable
 		}
 	}
 	return nil
+}
+
+// runBoundGitProcess owns the entire process group, including Git's SSH
+// subprocess. WaitDelay also bounds inherited output pipes if a child survives
+// after the direct process exits.
+func runBoundGitProcess(command *exec.Cmd, capture bool) ([]byte, error) {
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	command.WaitDelay = 2 * time.Second
+	var output []byte
+	var err error
+	if capture {
+		output, err = command.Output()
+	} else {
+		err = command.Run()
+	}
+	if command.Process != nil {
+		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	}
+	return output, err
 }
 
 func matchesRemoteHead(output []byte, revision, ref string) bool {

@@ -79,6 +79,11 @@ desktop bootstrap, or daemon configuration is changed by this command.
 
 ### Execution host startup
 
+The bound execution CREATE plan includes the reviewed Debian `bridgeVersion`.
+The launcher checks it against the private AMI's `BridgeVersion` tag and
+renders the same exact version into cloud-init. A candidate with a different
+package version is rejected before provisioning.
+
 The `execution-v1` profile renders `desktopctl execution-host` and
 `desktopctl execution-bridge-work <lease-id>` units. The host command requires
 a root-owned `0600` configuration with the GitHub, agents, and Bridge references

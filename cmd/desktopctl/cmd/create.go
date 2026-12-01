@@ -795,6 +795,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		WorkspaceMode:              createWorkspaceMode,
 		WorkspaceName:              createWorkspaceName,
 		PackagesPreInstalled:       amiID != "" && !createBootstrapPackages,
+		BridgePackageVersion:       executionBinding.BridgeVersion,
 		NoDNS:                      createNoDNS,
 		SSHPublicKey:               sshPubKey,
 		GitUserName:                cfg.GitHub.GitUserName,

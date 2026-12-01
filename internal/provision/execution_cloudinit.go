@@ -46,6 +46,7 @@ WantedBy=multi-user.target
 
 var executionRegion = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]+$`)
 var executionOwner = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$`)
+var executionBridgePackageVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+~:-]{0,127}$`)
 
 // RenderExecutionLaunchCloudInit emits the separately selected launch profile.
 // Only the preparation service is enabled. The trusted launcher must start
@@ -125,7 +126,8 @@ func RenderExecutionCreateCloudInit(cfg *BootstrapConfig) (string, error) {
 		cfg.GitHubSecretPath != "" || cfg.AgentSecretPath != "" || len(cfg.DesktopSecretPaths) != 0 ||
 		cfg.DesktopProfile != "" || cfg.ProfileSecretPath != "" || len(cfg.NPMGitHubScopes) != 0 ||
 		cfg.SSHPublicKey != "" || cfg.PublicNoVNC || !cfg.NoDNS || !cfg.PackagesPreInstalled ||
-		cfg.TailscaleNetwork != "" || cfg.StepCAServerDNS != "" {
+		cfg.TailscaleNetwork != "" || cfg.StepCAServerDNS != "" ||
+		!executionBridgePackageVersion.MatchString(cfg.BridgePackageVersion) {
 		return "", errors.New("unsafe execution CREATE bootstrap")
 	}
 	isolation, err := RenderExecutionLaunchCloudInit("dev", cfg.AWSRegion, cfg.GitHubOwner)
