@@ -142,7 +142,7 @@ func init() {
 	createCmd.Flags().StringArrayVar(&createStepCAClients, "step-ca-client", nil, "remote bridgectl client to trust at startup: issuer=<name>,public-key-path=<path>[,required=true] (repeatable; requires step-ca)")
 	createCmd.Flags().StringArrayVar(&createNPMGitHubScopes, "npm-github-scope", nil, "npm package scope to resolve from GitHub Packages on the desktop, e.g. @myorg (repeatable; default: github.npm_github_scopes)")
 	createCmd.Flags().BoolVar(&createNoNPMGitHubScopes, "no-npm-github-scopes", false, "ignore github.npm_github_scopes from config for this desktop")
-	createCmd.Flags().StringVar(&createBootstrapProfile, "bootstrap-profile", "standard", "fresh desktop bootstrap profile (standard|execution-v1); execution-v1 supports only preview until trusted runtime integration is available")
+	createCmd.Flags().StringVar(&createBootstrapProfile, "bootstrap-profile", "standard", "fresh desktop bootstrap profile (standard|execution-v1); execution-v1 real CREATE requires a bound SaaS worker plan")
 	createCmd.Flags().StringVar(&createDesktopProfile, "desktop-profile", "", "desktop setup profile owner/repository[:path] (overrides desktop.profile; empty disables it)")
 	createCmd.Flags().StringVar(&createProfileSecret, "profile-secret", "", "AWS Secrets Manager path for the selected desktop profile (overrides desktop.profile_secret)")
 	createCmd.Flags().StringVar(&createGitHubSecret, "github-secret", "", "AWS Secrets Manager path for GitHub clone credentials (required for private SaaS repositories or profiles)")
@@ -154,8 +154,27 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
-	if handled, err := handleCreateBootstrapProfile(cmd, createBootstrapProfile, createPreview, createEnv, cfg.AWS.Region, createOwner); handled {
-		return err
+	executionLaunch := createBootstrapProfile == executionBootstrapProfile && !createPreview
+	if !executionLaunch {
+		if createExecutionPlan != "" {
+			return errExecutionLauncherUnavailable
+		}
+		if handled, err := handleCreateBootstrapProfile(cmd, createBootstrapProfile, createPreview, createEnv, cfg.AWS.Region, createOwner); handled {
+			return err
+		}
+	}
+	var executionBinding executionCreateBinding
+	if executionLaunch {
+		var err error
+		executionBinding, err = parseExecutionCreateBinding(createExecutionPlan, createOrganizationID,
+			cfg.Fleet.Environment, createAMI, createOwner, createDesktopID, createInstanceType)
+		if err != nil || !cfg.SaaSMode || cfg.Fleet.OrganizationID != executionBinding.TenantID ||
+			cfg.Desktop.PublicNoVNC || !createNoDNS || !createDeferReadiness || createEnv != "" ||
+			len(createRepos) != 0 || len(createSecrets) != 0 || createGitHubSecret != "" ||
+			createSpot || createMobile || createNestedVirt || createBootstrapPackages ||
+			createWorkspaceMode != workspaceModeLocal || len(createAllowPorts) != 0 {
+			return errExecutionLauncherUnavailable
+		}
 	}
 
 	allowedPorts, err := encodeAllowedPorts(createAllowPorts)
@@ -173,6 +192,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 	profileSecret := resolveProfileSecret(cfg.Desktop.Profile, cfg.Desktop.ProfileSecret, desktopProfile, createProfileSecret, cmd.Flags().Changed("profile-secret"))
+	if executionLaunch && (desktopProfile != "" || profileSecret != "") {
+		return errExecutionLauncherUnavailable
+	}
 	if profileSecret != "" && desktopProfile == "" {
 		return fmt.Errorf("a profile secret requires a selected desktop profile")
 	}
@@ -208,6 +230,10 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		nestedVirt = createNestedVirt
 	}
 
+	if executionLaunch && (nestedVirt || len(createInstanceTypes) != 0 ||
+		len(createAVDs) != 0 || cfg.Desktop.SSHKeyName != "") {
+		return errExecutionLauncherUnavailable
+	}
 	if createSpotMaxPrice != "" && !createSpot {
 		return fmt.Errorf("--spot-max-price requires --spot")
 	}
@@ -279,6 +305,14 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 	agentSecretPath := resolveOwnerSecretPath(cfg.GitHub.AgentSecret, cfg.GitHub.Owner, owner, cfg.Environment(), cfg.AWS.Region, "agents")
 	bridgeEnrollmentSecret := resolveBridgeEnrollmentSecret(cfg.Agent.BridgeEnrollmentSecret, createBridgeEnrollmentSecret, cmd.Flags().Changed("bridge-enrollment-secret"))
+	if executionLaunch {
+		expected := "arn:aws:secretsmanager:" + cfg.AWS.Region + ":" + executionBinding.ImageOwner +
+			":secret:/desktopctl/dev/" + cfg.AWS.Region + "/" + owner + "/bridgectl-"
+		suffix := strings.TrimPrefix(bridgeEnrollmentSecret, expected)
+		if suffix == bridgeEnrollmentSecret || !executionSecretSuffix.MatchString(suffix) {
+			return errExecutionLauncherUnavailable
+		}
+	}
 	gitHubSecret := createGitHubSecret
 	if gitHubSecret == "" && !cfg.SaaSMode {
 		gitHubSecret = resolveOwnerSecretPath(cfg.GitHub.GitHubSecret, cfg.GitHub.Owner, owner, cfg.Environment(), cfg.AWS.Region, "github")
@@ -485,7 +519,15 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
 		}
-		if err := requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI); err != nil {
+		if executionLaunch {
+			info, err := awsx.DescribeAMI(ctx, awsCfg, amiID)
+			if err != nil {
+				return err
+			}
+			if err := executionBinding.verifyAMI(info); err != nil {
+				return err
+			}
+		} else if err := requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI); err != nil {
 			return err
 		}
 	}
@@ -567,6 +609,10 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	var s store.Store = idStore
+	if executionLaunch &&
+		foundationOutputs[pulumi.OutputInstanceProfile] != "ai-desktops-instance-dev-"+strings.ReplaceAll(executionBinding.TenantID, "-", "")[:12]+"-"+createDesktopID {
+		return errExecutionLauncherUnavailable
+	}
 	var ws store.WorkspaceStore
 	var attachedWorkspace *store.Workspace
 	if createWorkspaceMode == workspaceModeEFS || createName != "" {
@@ -768,7 +814,11 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		bootCfg.EFSAccessPointID = attachedWorkspace.EFSAccessPointID
 	}
 	var renderErr error
-	userData, renderErr = provision.RenderCloudInit(bootCfg)
+	if executionLaunch {
+		userData, renderErr = provision.RenderExecutionCreateCloudInit(bootCfg)
+	} else {
+		userData, renderErr = provision.RenderCloudInit(bootCfg)
+	}
 	if renderErr != nil {
 		return fmt.Errorf("render cloud-init: %w", renderErr)
 	}
@@ -800,6 +850,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	)
 	stackCfg["dnsEnabled"] = fmt.Sprintf("%t", !createNoDNS)
 	stackCfg["allowPorts"] = allowedPorts
+	if executionLaunch {
+		executionBinding.tagConfig(stackCfg)
+	}
 	if !createNoDNS && cfg.DNS.HostedZoneID != "" {
 		stackCfg["zoneId"] = cfg.DNS.HostedZoneID
 	}

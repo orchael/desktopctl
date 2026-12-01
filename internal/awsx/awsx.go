@@ -229,12 +229,14 @@ func EnsureTable(ctx context.Context, cfg aws.Config, tableName string) error {
 
 // AMIInfo holds basic descriptive metadata for an EC2 AMI.
 type AMIInfo struct {
-	ID          string
-	Name        string
-	Description string
-	CreatedAt   string
-	Public      bool
-	State       string
+	OwnerID, Architecture, IMDSSupport string
+	Tags                               map[string]string
+	ID                                 string
+	Name                               string
+	Description                        string
+	CreatedAt                          string
+	Public                             bool
+	State                              string
 }
 
 // DescribeAMI returns metadata for the given AMI ID.
@@ -250,7 +252,12 @@ func DescribeAMI(ctx context.Context, cfg aws.Config, amiID string) (*AMIInfo, e
 		return nil, fmt.Errorf("AMI %s not found", amiID)
 	}
 	img := out.Images[0]
+	tags := make(map[string]string, len(img.Tags))
+	for _, tag := range img.Tags {
+		tags[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+	}
 	return &AMIInfo{
+		OwnerID: aws.ToString(img.OwnerId), Architecture: string(img.Architecture), IMDSSupport: string(img.ImdsSupport), Tags: tags,
 		ID:          aws.ToString(img.ImageId),
 		Name:        aws.ToString(img.Name),
 		Description: aws.ToString(img.Description),

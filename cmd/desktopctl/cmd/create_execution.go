@@ -8,9 +8,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var createExecutionPlan string
+
+func init() {
+	createCmd.Flags().StringVar(&createExecutionPlan, "execution-create-plan", "", "bound private execution CREATE plan from the SaaS worker")
+	_ = createCmd.Flags().MarkHidden("execution-create-plan")
+}
+
 const executionBootstrapProfile = "execution-v1"
 
-var errExecutionLauncherUnavailable = errors.New("execution-v1 requires a trusted lease-fence provider and isolated Bridge launcher; no instance was launched")
+var errExecutionLauncherUnavailable = errors.New("execution-v1 requires an exact trusted SaaS CREATE plan; no instance was launched")
 
 // handleCreateBootstrapProfile runs before tool discovery, credential loading
 // or infrastructure mutation. Preview renders the execution-specific user data.

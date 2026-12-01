@@ -357,6 +357,10 @@ func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions
 	if err != nil {
 		return nil, "", fmt.Errorf("describe base AMI %s: %w", baseAMI, err)
 	}
+	if candidate.BinaryPath != "" && (info.ID != baseAMI || info.OwnerID != novncAMIOwner ||
+		info.State != "available" || !info.Public || info.Architecture != "x86_64") {
+		return nil, "", fmt.Errorf("reviewed base AMI %s is not an available public x86_64 image from the noVNC publisher", baseAMI)
+	}
 	fmt.Fprintf(os.Stderr, "Base AMI name:        %s\n", info.Name)
 	fmt.Fprintf(os.Stderr, "Base AMI description: %s\n", info.Description)
 	fmt.Fprintf(os.Stderr, "Base AMI created:     %s\n", info.CreatedAt)

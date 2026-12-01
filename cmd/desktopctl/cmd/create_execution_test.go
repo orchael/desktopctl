@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/orchael/desktopctl/internal/awsx"
 	"github.com/spf13/cobra"
 )
 
@@ -38,5 +40,46 @@ func TestCreateExecutionBootstrapSelection(t *testing.T) {
 	}
 	if handled, err := handleCreateBootstrapProfile(cmd, "execution-v1", true, "prod", "us-east-1", "biokeytic-io"); !handled || err == nil {
 		t.Fatal("production execution profile was allowed")
+	}
+}
+
+func TestExecutionCreateBindingRejectsAMIProfileOrTenantSubstitution(t *testing.T) {
+	tenant := "01234567-0123-0123-0123-012345678901"
+	binding := executionCreateBinding{
+		TenantID: tenant, LeaseID: "11234567-0123-0123-0123-012345678901",
+		WorkspaceID: "21234567-0123-0123-0123-012345678901", ProvisionRunID: "31234567-0123-0123-0123-012345678901",
+		ProfileID: "41234567-0123-0123-0123-012345678901", Generation: 1,
+		ImageID: "ami-0123456789abcdef0", ImageOwner: "520473892387", InstanceType: "t3.large",
+		BinarySHA: strings.Repeat("a", 64), Repository: "biokeytic-io/release-board", BaseRevision: strings.Repeat("b", 40),
+	}
+	payload, err := json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, tenant, env, image string
+		valid                    bool
+	}{
+		{"exact", tenant, "orgdev012345670123", binding.ImageID, true},
+		{"wrong tenant", binding.LeaseID, "orgdev012345670123", binding.ImageID, false},
+		{"wrong environment", tenant, "orgprod012345670123", binding.ImageID, false},
+		{"wrong image", tenant, "orgdev012345670123", "ami-1123456789abcdef0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseExecutionCreateBinding(string(payload), tc.tenant, tc.env, tc.image, "biokeytic-io", "d-01234567", "t3.large")
+			if (err == nil) != tc.valid {
+				t.Fatalf("unexpected disposition: %v", err)
+			}
+		})
+	}
+	image := awsx.AMIInfo{ID: binding.ImageID, OwnerID: binding.ImageOwner, State: "available", Architecture: "x86_64",
+		Name: "desktopctl-execution-v1-20261201-1", IMDSSupport: "v2.0",
+		Tags: map[string]string{"ExecutionProfile": "execution-v1", "ExecutionCapability": "bootstrap-preview-v1", "ExecutionBinarySHA256": binding.BinarySHA}}
+	if err := binding.verifyAMI(&image); err != nil {
+		t.Fatal(err)
+	}
+	image.Tags["ExecutionProfile"] = "standard"
+	if err := binding.verifyAMI(&image); err == nil {
+		t.Fatal("standard image accepted")
 	}
 }

@@ -245,8 +245,9 @@ source "amazon-ebs" "ubuntu" {
 
   subnet_id = var.subnet_id != "" ? var.subnet_id : null
 
-  associate_public_ip_address = true
-  ebs_optimized               = true
+  temporary_security_group_source_public_ip = local.execution_candidate
+  associate_public_ip_address               = true
+  ebs_optimized                             = true
 
   launch_block_device_mappings {
     device_name           = "/dev/sda1"

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 //go:embed execution_isolation.sh
@@ -113,4 +115,48 @@ ExecStart=/usr/local/bin/desktopctl execution-bridge-work %i
 		return "", err
 	}
 	return "#cloud-config\n" + string(rendered) + "\n", nil
+}
+
+// RenderExecutionCreateCloudInit prepares confinement before the ordinary
+// enrollment service. The standard bootstrap receives no repository or
+// provider credential input. The isolated Bridge work unit stays disabled.
+func RenderExecutionCreateCloudInit(cfg *BootstrapConfig) (string, error) {
+	if cfg == nil || cfg.BridgeEnrollmentSecretPath == "" || len(cfg.Repos) != 0 ||
+		cfg.GitHubSecretPath != "" || cfg.AgentSecretPath != "" || len(cfg.DesktopSecretPaths) != 0 ||
+		cfg.DesktopProfile != "" || cfg.ProfileSecretPath != "" || len(cfg.NPMGitHubScopes) != 0 ||
+		cfg.SSHPublicKey != "" || cfg.PublicNoVNC || !cfg.NoDNS || !cfg.PackagesPreInstalled ||
+		cfg.TailscaleNetwork != "" || cfg.StepCAServerDNS != "" {
+		return "", errors.New("unsafe execution CREATE bootstrap")
+	}
+	isolation, err := RenderExecutionLaunchCloudInit("dev", cfg.AWSRegion, cfg.GitHubOwner)
+	if err != nil {
+		return "", err
+	}
+	standard, err := RenderCloudInit(cfg)
+	if err != nil {
+		return "", err
+	}
+	var base, dedicated map[string]any
+	if err := yaml.Unmarshal([]byte(standard), &base); err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(isolation, "#cloud-config\n")), &dedicated); err != nil {
+		return "", err
+	}
+	for _, key := range []string{"write_files", "runcmd"} {
+		original, _ := base[key].([]any)
+		added, _ := dedicated[key].([]any)
+		if len(added) == 0 || (key == "runcmd" && len(original) == 0) {
+			return "", errors.New("missing execution bootstrap commands")
+		}
+		if key == "runcmd" {
+			added = append([]any{"set -e"}, added...)
+		}
+		base[key] = append(added, original...)
+	}
+	rendered, err := yaml.Marshal(base)
+	if err != nil {
+		return "", err
+	}
+	return "#cloud-config\n" + string(rendered), nil
 }
