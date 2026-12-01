@@ -3,6 +3,9 @@ package executionworkspace
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -30,5 +33,32 @@ func TestDefaultExecutionGitIdentity(t *testing.T) {
 	}), "us-east-1", "biokeytic-io/release-board")
 	if err != ErrGitUnavailable {
 		t.Fatal("unexpected diagnostic")
+	}
+}
+
+func TestVerifyPushedRemoteHeadUsesExactRefAndRevision(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	work, remote := filepath.Join(root, "work"), filepath.Join(root, "remote")
+	git := func(args ...string) []byte {
+		t.Helper()
+		result, err := exec.CommandContext(ctx, "/usr/bin/git", args...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	git("init", "--quiet", work)
+	git("init", "--quiet", "--bare", remote)
+	git("-C", work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "--allow-empty", "-m", "fixture")
+	revision := strings.TrimSpace(string(git("-C", work, "rev-parse", "HEAD")))
+	const ref = "refs/heads/crew/fixture"
+	git("-C", work, "push", "--quiet", "--", remote, revision+":"+ref)
+	output := git("ls-remote", "--exit-code", "--refs", "--", remote, ref)
+	if !matchesRemoteHead(output, revision, ref) ||
+		matchesRemoteHead(output, strings.Repeat("0", 40), ref) ||
+		matchesRemoteHead(output, revision, ref+"-other") ||
+		matchesRemoteHead(append(append([]byte{}, output...), output...), revision, ref) {
+		t.Fatal("provider proof accepted a stale, substituted or ambiguous ref")
 	}
 }

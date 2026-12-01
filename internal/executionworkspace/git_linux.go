@@ -83,7 +83,7 @@ func exchangeGit(ctx context.Context, request GitRequest, bundle io.Reader, conn
 
 func (request GitRequest) valid() bool {
 	switch request.Operation {
-	case "checkout", "fetch", "push":
+	case "checkout", "fetch", "push", "push_verified":
 		if request.BundleBytes != 0 || request.BundleSHA256 != "" {
 			return false
 		}

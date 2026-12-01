@@ -69,10 +69,16 @@ func DesktopsHostFence(config HostAuthorityConfig, transport http.RoundTripper) 
 		key[8] = key[8]&0x3f | 0x80
 		attempt := fmt.Sprintf("%x-%x-%x-%x-%x", key[:4], key[4:6], key[6:8], key[8:10], key[10:])
 		send := func(ctx context.Context, action string) bool {
-			payload, err := json.Marshal(map[string]string{
+			body := map[string]string{
 				"action": action, "id": request.RequestID, "workerId": attempt, "environment": "dev",
 				"instanceId": config.InstanceID, "commandDigest": hex.EncodeToString(digest[:]),
-			})
+			}
+			if action == "executionGitHostFinish" && request.Operation == "push_verified" {
+				// This call only follows successful GitHub ref verification
+				// inside the protected broker, under this exact host attempt.
+				body["providerHead"] = request.Revision
+			}
+			payload, err := json.Marshal(body)
 			if err != nil {
 				return false
 			}

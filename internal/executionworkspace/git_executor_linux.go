@@ -108,7 +108,7 @@ func runStagedRemoteGit(ctx context.Context, client ExecutionSecrets, region, ro
 		args = append(args, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, request.Revision)
 	case "fetch":
 		args = append(args, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, "refs/heads/"+request.Branch)
-	case "push":
+	case "push", "push_verified":
 		if head, err := stagedGit(ctx, stage, "rev-parse", "--verify", request.Revision+"^{commit}"); err != nil || strings.TrimSpace(string(head)) != request.Revision {
 			return ErrGitUnavailable
 		}
@@ -116,13 +116,27 @@ func runStagedRemoteGit(ctx context.Context, client ExecutionSecrets, region, ro
 	default:
 		return ErrGitUnavailable
 	}
-	command := exec.CommandContext(ctx, "/usr/bin/git", args...) //nolint:gosec
-	command.Dir = "/"
-	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=ssh", "GIT_SSH_COMMAND=" + ssh}
-	if command.Run() != nil {
+	run := func(args ...string) *exec.Cmd {
+		command := exec.CommandContext(ctx, "/usr/bin/git", args...) //nolint:gosec
+		command.Dir = "/"
+		command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=ssh", "GIT_SSH_COMMAND=" + ssh}
+		return command
+	}
+	if run(args...).Run() != nil {
 		return ErrGitUnavailable
 	}
+	if request.Operation == "push_verified" {
+		ref := "refs/heads/" + request.Branch
+		output, err := run("ls-remote", "--exit-code", "--refs", "--", remote, ref).Output()
+		if err != nil || !matchesRemoteHead(output, request.Revision, ref) {
+			return ErrGitUnavailable
+		}
+	}
 	return nil
+}
+
+func matchesRemoteHead(output []byte, revision, ref string) bool {
+	return string(output) == revision+"\t"+ref+"\n"
 }
 
 // withTemporaryGitStage keeps private objects and privileged Git config out of

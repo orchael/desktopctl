@@ -66,7 +66,7 @@ func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, regio
 			return ImportStagedCommit(ctx, stage, request.Revision, input)
 		},
 		Execute: func(ctx context.Context, request GitRequest) error {
-			if request.Operation == "push" {
+			if request.Operation == "push" || request.Operation == "push_verified" {
 				return pushProtectedCheckout(ctx, client, region, stageRoot, request)
 			}
 			return ExecuteStagedGit(ctx, client, region, stageRoot, request)

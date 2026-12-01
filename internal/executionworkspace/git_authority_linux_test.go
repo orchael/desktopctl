@@ -16,7 +16,7 @@ func (f authorityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestHostFenceLostResponses(t *testing.T) {
 	request := GitRequest{
-		RequestID: "33333333-3333-4333-8333-333333333333", Operation: "push",
+		RequestID: "33333333-3333-4333-8333-333333333333", Operation: "push_verified",
 		TenantID: "11111111-1111-4111-8111-111111111111", LeaseID: "22222222-2222-4222-8222-222222222222",
 		Generation: 1, WorkspaceRef: "22222222-2222-4222-8222-222222222222:1",
 		Repository: "biokeytic-io/release-board", Branch: "crew/run", Revision: strings.Repeat("a", 40),
@@ -42,6 +42,13 @@ func TestHostFenceLostResponses(t *testing.T) {
 			}
 			if attempt != body["workerId"] || digest != body["commandDigest"] || len(digest) != 64 {
 				t.Fatal("attempt was not stable")
+			}
+			if body["action"] == "executionGitHostFinish" {
+				if body["providerHead"] != request.Revision {
+					t.Fatal("verified finish lost provider head")
+				}
+			} else if body["providerHead"] != "" {
+				t.Fatal("begin advertised a provider result")
 			}
 			actions = append(actions, body["action"])
 			if (lostBegin && len(actions) == 1) || (!lostBegin && len(actions) == 2) {
