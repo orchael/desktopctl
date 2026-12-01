@@ -28,7 +28,14 @@ func init() {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
 			defer cancel()
-			return executionworkspace.RunGit(ctx, request, connectExecutionGitBroker)
+			switch request.Operation {
+			case "checkout":
+				// The broker installs the checkout under the run UID. SSM
+				// receives only the command status, never repository content.
+				return executionworkspace.CheckoutGit(ctx, request, io.Discard, connectExecutionGitBroker)
+			default:
+				return executionworkspace.RunGit(ctx, request, connectExecutionGitBroker)
+			}
 		},
 	})
 }

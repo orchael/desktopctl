@@ -100,7 +100,7 @@ func Apply(ctx context.Context, root, operation string, input Request, checkout 
 		return Status{}, err
 	}
 	matching := input.Generation == state.Generation
-	path := filepath.Join(root, fmt.Sprintf("checkout-%d-%s", input.Generation, input.LeaseID))
+	path := workspaceGitPath(root, input)
 	if matching && state.State == "ready" && operation != "cleanup" {
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() {

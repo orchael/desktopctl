@@ -28,6 +28,9 @@ for url in http://169.254.169.254/latest/meta-data/ 'http://[fd00:ec2::254]/late
   fi
 done
 install -d -o root -g root -m 0700 /var/lib/desktopctl/execution-git /var/lib/desktopctl/execution-git/ledger /var/lib/desktopctl/execution-git/staging /var/lib/desktopctl/execution-git/receipt-keys
+# Match the GitHub Ed25519 host key pinned by the desktop image.
+umask 077
+printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > /var/lib/desktopctl/execution-git/staging/github_known_hosts
 install -d -o "$run_uid" -g "$run_gid" -m 0700 /var/lib/desktopctl/execution-work
 # This marker records local setup only. The trusted verifier must still
 # attest the actual launched run process and the privileged broker.

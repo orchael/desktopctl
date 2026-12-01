@@ -89,12 +89,12 @@ func RunExecutionHost(ctx context.Context, path string, fence GitFence, clientFo
 	}
 	authorized := func(ctx context.Context, r GitRequest, run func(context.Context) error) error {
 		owner, _, _ := strings.Cut(r.Repository, "/")
-		if cfg.GitHubSecret != "/desktopctl/dev/"+cfg.Region+"/"+strings.ToLower(owner)+"/github" {
+		if r.Branch != "crew/"+r.LeaseID || cfg.GitHubSecret != "/desktopctl/dev/"+cfg.Region+"/"+strings.ToLower(owner)+"/github" {
 			return ErrFence
 		}
 		return fence(ctx, r, run)
 	}
-	return ListenStagedGitBroker(ctx, "/run/desktopctl/execution-git.sock", "/var/lib/desktopctl/execution-git/ledger", "/var/lib/desktopctl/execution-git/staging", cfg.Region, client, authorized)
+	return ListenStagedGitBroker(ctx, "/run/desktopctl/execution-git.sock", "/var/lib/desktopctl/execution-git/ledger", HostGitStageRoot, cfg.Region, client, authorized)
 }
 
 // RunIsolatedBridgeWork accepts only the dedicated UID under no-new-privileges.

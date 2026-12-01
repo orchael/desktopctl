@@ -31,6 +31,7 @@ type GitBroker struct {
 	Execute      GitExecute
 	Import       func(context.Context, GitRequest, io.Reader) error
 	Export       func(context.Context, GitRequest, io.Writer) error
+	Prepare      func(context.Context, GitRequest, io.Reader) error
 }
 
 type gitReceipt struct {
@@ -200,7 +201,10 @@ func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.W
 		if err != nil {
 			return ErrGitUnavailable
 		}
-		defer func() { _ = bundle.Close(); _ = os.Remove(bundle.Name()) }()
+		defer func() { _ = bundle.Close() }()
+		if os.Remove(bundle.Name()) != nil {
+			return ErrGitUnavailable
+		}
 		digest := sha256.New()
 		writer := &checkoutWriter{target: io.MultiWriter(bundle, digest), remaining: maxExecutionBundle}
 		if err := b.Export(held, request, writer); err != nil || writer.remaining == maxExecutionBundle {
@@ -209,8 +213,16 @@ func (b GitBroker) checkout(ctx context.Context, request GitRequest, output io.W
 		if _, err := bundle.Seek(0, io.SeekStart); err != nil {
 			return ErrGitUnavailable
 		}
-		if err := b.executeOnce(held, request, func(context.Context, GitRequest) error { return nil }); err != nil {
+		if err := b.executeOnce(held, request, func(ctx context.Context, req GitRequest) error {
+			if b.Prepare == nil {
+				return nil
+			}
+			return b.Prepare(ctx, req, bundle)
+		}); err != nil {
 			return err
+		}
+		if _, err := bundle.Seek(0, io.SeekStart); err != nil {
+			return ErrGitUnavailable
 		}
 		if err := held.Err(); err != nil {
 			return err

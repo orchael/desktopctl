@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +74,10 @@ func ExecuteStagedGit(ctx context.Context, client ExecutionSecrets, region, root
 	if err != nil {
 		return err
 	}
+	return runStagedRemoteGit(ctx, client, region, root, stage, request)
+}
+
+func runStagedRemoteGit(ctx context.Context, client ExecutionSecrets, region, root, stage string, request GitRequest) error {
 	hosts := filepath.Join(root, "github_known_hosts")
 	key, err := defaultGitIdentity(ctx, client, region, request.Repository)
 	if err != nil {
@@ -98,10 +103,18 @@ func ExecuteStagedGit(ctx context.Context, client ExecutionSecrets, region, root
 	ssh := fmt.Sprintf("/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=%s -i /proc/%d/fd/%d", hosts, os.Getpid(), fd)
 	remote := "ssh://git@github.com/" + request.Repository + ".git"
 	args := []string{"--git-dir=" + stage, "-c", "core.hooksPath=/dev/null", "-c", "credential.helper="}
-	if request.Operation == "fetch" {
+	switch request.Operation {
+	case "checkout":
+		args = append(args, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, request.Revision)
+	case "fetch":
 		args = append(args, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, "refs/heads/"+request.Branch)
-	} else {
+	case "push":
+		if head, err := stagedGit(ctx, stage, "rev-parse", "--verify", request.Revision+"^{commit}"); err != nil || strings.TrimSpace(string(head)) != request.Revision {
+			return ErrGitUnavailable
+		}
 		args = append(args, "push", "--no-verify", "--", remote, request.Revision+":refs/heads/"+request.Branch)
+	default:
+		return ErrGitUnavailable
 	}
 	command := exec.CommandContext(ctx, "/usr/bin/git", args...) //nolint:gosec
 	command.Dir = "/"
@@ -110,4 +123,73 @@ func ExecuteStagedGit(ctx context.Context, client ExecutionSecrets, region, root
 		return ErrGitUnavailable
 	}
 	return nil
+}
+
+// withTemporaryGitStage keeps private objects and privileged Git config out of
+// the workspace; the stage is removed before the operation is acknowledged.
+func withTemporaryGitStage(ctx context.Context, root string, request GitRequest, run func(string) error) (result error) {
+	hosts := filepath.Join(root, "github_known_hosts")
+	for path, kind := range map[string]uint32{root: unix.S_IFDIR, hosts: unix.S_IFREG} {
+		var stat unix.Stat_t
+		if unix.Lstat(path, &stat) != nil || stat.Uid != 0 || stat.Mode&0022 != 0 || stat.Mode&unix.S_IFMT != kind {
+			return ErrGitUnavailable
+		}
+	}
+	stage, err := os.MkdirTemp(root, gitStagePrefix(request.LeaseID, request.Generation))
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	defer func() {
+		if os.RemoveAll(stage) != nil {
+			result = ErrGitUnavailable
+		}
+	}()
+	if _, err := stagedGit(ctx, stage, "init", "--bare", "--template="); err != nil {
+		return ErrGitUnavailable
+	}
+	return run(stage)
+}
+
+func fetchStagedCheckout(ctx context.Context, client ExecutionSecrets, region, root string, request GitRequest, output io.Writer) error {
+	return withTemporaryGitStage(ctx, root, request, func(stage string) error {
+		if err := runStagedRemoteGit(ctx, client, region, root, stage, request); err != nil {
+			return err
+		}
+		head, err := stagedGit(ctx, stage, "rev-parse", "--verify", "FETCH_HEAD")
+		if err != nil || strings.TrimSpace(string(head)) != request.Revision {
+			return ErrGitUnavailable
+		}
+		return ExportStagedCheckout(ctx, stage, request.Revision, output)
+	})
+}
+
+const HostGitStageRoot = "/var/lib/desktopctl/execution-git/staging"
+
+func gitStagePrefix(lease string, generation int32) string {
+	return fmt.Sprintf(".operation-%s-%d-", lease, generation)
+}
+
+// CleanupProtectedGitStages removes only staging residue for the exact
+// generation, after the trusted cleanup job has fenced outstanding operations.
+func CleanupProtectedGitStages(root string, request Request) error {
+	if !leasePattern.MatchString(request.LeaseID) || request.Generation < 1 {
+		return ErrFence
+	}
+	var stat unix.Stat_t
+	if err := unix.Lstat(root, &stat); err == unix.ENOENT {
+		return nil
+	} else if err != nil || stat.Uid != 0 || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Mode&0777 != 0700 {
+		return ErrGitUnavailable
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ErrGitUnavailable
+	}
+	prefix := gitStagePrefix(request.LeaseID, request.Generation)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) && (!entry.IsDir() || os.RemoveAll(filepath.Join(root, entry.Name())) != nil) {
+			return ErrGitUnavailable
+		}
+	}
+	return syncGitDirectory(root)
 }

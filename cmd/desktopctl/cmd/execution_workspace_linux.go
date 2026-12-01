@@ -44,9 +44,19 @@ func init() {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 			defer cancel()
-			status, err := executionworkspace.Apply(ctx, "/var/lib/desktopctl/execution", args[0], input, checkoutExecutionRevision)
+			if args[0] == "prepare" {
+				if _, err := os.Lstat("/run/desktopctl/execution-isolation-prepared"); !errors.Is(err, os.ErrNotExist) {
+					return executionworkspace.ErrGitUnavailable
+				}
+			}
+			status, err := executionworkspace.Apply(ctx, executionworkspace.HostWorkspaceRoot, args[0], input, checkoutExecutionRevision)
 			if err != nil {
 				return err
+			}
+			if args[0] == "cleanup" {
+				if err := executionworkspace.CleanupProtectedGitStages(executionworkspace.HostGitStageRoot, input); err != nil {
+					return err
+				}
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 				ProtocolVersion int `json:"protocolVersion"`

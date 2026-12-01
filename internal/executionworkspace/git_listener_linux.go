@@ -55,12 +55,9 @@ func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, regio
 	return ListenGitBroker(ctx, socket, GitBroker{
 		TransportUID: 0, LedgerRoot: ledger, Fence: fence,
 		Export: func(ctx context.Context, request GitRequest, output io.Writer) error {
-			stage, err := protectedGitStage(stageRoot, request)
-			if err != nil {
-				return err
-			}
-			return ExportStagedCheckout(ctx, stage, request.Revision, output)
+			return fetchStagedCheckout(ctx, client, region, stageRoot, request, output)
 		},
+		Prepare: prepareProtectedCheckout,
 		Import: func(ctx context.Context, request GitRequest, input io.Reader) error {
 			stage, err := protectedGitStage(stageRoot, request)
 			if err != nil {
@@ -69,6 +66,9 @@ func ListenStagedGitBroker(ctx context.Context, socket, ledger, stageRoot, regio
 			return ImportStagedCommit(ctx, stage, request.Revision, input)
 		},
 		Execute: func(ctx context.Context, request GitRequest) error {
+			if request.Operation == "push" {
+				return pushProtectedCheckout(ctx, client, region, stageRoot, request)
+			}
 			return ExecuteStagedGit(ctx, client, region, stageRoot, request)
 		},
 	})

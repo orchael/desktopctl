@@ -31,7 +31,7 @@ func ExportStagedCheckout(ctx context.Context, stage, revision string, output io
 	if result, err := stagedGit(ctx, stage, "cat-file", "-t", revision); err != nil || strings.TrimSpace(string(result)) != "commit" {
 		return ErrGitUnavailable
 	}
-	scratch, err := os.MkdirTemp("", "execution-export-")
+	scratch, err := os.MkdirTemp(stage, ".execution-export-")
 	if err != nil {
 		return ErrGitUnavailable
 	}
@@ -62,10 +62,14 @@ func ExportStagedCheckout(ctx context.Context, stage, revision string, output io
 // ImportStagedCommit accepts only a bounded bundle with one expected head.
 // It never uses a path, Git configuration or ref supplied by the run user.
 func ImportStagedCommit(ctx context.Context, stage, revision string, input io.Reader) error {
+	return importStagedBundle(ctx, stage, revision, executionBundleRef, input)
+}
+
+func importStagedBundle(ctx context.Context, stage, revision, ref string, input io.Reader) error {
 	if !revisionPattern.MatchString(revision) {
 		return ErrFence
 	}
-	file, err := os.CreateTemp("", "execution-import-")
+	file, err := os.CreateTemp(stage, ".execution-import-")
 	if err != nil {
 		return ErrGitUnavailable
 	}
@@ -76,10 +80,10 @@ func ImportStagedCommit(ctx context.Context, stage, revision string, input io.Re
 		return ErrGitUnavailable
 	}
 	heads, err := stagedGit(ctx, stage, "bundle", "list-heads", file.Name())
-	if err != nil || strings.TrimSpace(string(heads)) != revision+" "+executionBundleRef {
+	if err != nil || strings.TrimSpace(string(heads)) != revision+" "+ref {
 		return ErrFence
 	}
-	if _, err := stagedGit(ctx, stage, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", file.Name(), executionBundleRef); err != nil {
+	if _, err := stagedGit(ctx, stage, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", file.Name(), ref); err != nil {
 		return ErrGitUnavailable
 	}
 	kind, err := stagedGit(ctx, stage, "cat-file", "-t", revision)

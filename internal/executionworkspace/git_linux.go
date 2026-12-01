@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"strings"
 )
 
 var ErrGitUnavailable = errors.New("protected execution Git unavailable")
@@ -96,7 +97,7 @@ func (request GitRequest) valid() bool {
 	if !leasePattern.MatchString(request.RequestID) || !leasePattern.MatchString(request.TenantID) ||
 		!leasePattern.MatchString(request.LeaseID) || request.Generation < 1 ||
 		request.WorkspaceRef != fmt.Sprintf("%s:%d", request.LeaseID, request.Generation) ||
-		!repoPattern.MatchString(request.Repository) ||
+		!repoPattern.MatchString(request.Repository) || strings.HasSuffix(request.Repository, "/.") || strings.HasSuffix(request.Repository, "/..") ||
 		!executionBranch.MatchString(request.Branch) || !revisionPattern.MatchString(request.Revision) {
 		return false
 	}
