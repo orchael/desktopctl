@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"text/template"
 
@@ -48,6 +49,7 @@ type BootstrapConfig struct {
 	PublicGitHubSources        bool     // clone public repositories and profiles without SSH credentials
 	AgentSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
 	BridgeEnrollmentSecretPath string   // separate Secrets Manager JSON secret for Bridge machine login
+	BridgePackageVersion       string   // exact preinstalled Debian version for a bound execution image
 	ProfileSecretPath          string   // selected profile's required AWS Secrets Manager secret
 	DesktopSecretPaths         []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
 	TailscaleNetwork           string   // optional Tailscale tailnet/network name
@@ -1376,6 +1378,9 @@ final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 
 // RenderCloudInit renders the cloud-init user-data for the given config.
 func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
+	if cfg.BridgePackageVersion != "" && !executionBridgePackageVersion.MatchString(cfg.BridgePackageVersion) {
+		return "", errors.New("invalid bridgectl package version")
+	}
 	if cfg.PublicNoVNC {
 		if err := config.ValidatePublicDesktopHostname(cfg.Hostname); err != nil {
 			return "", err
@@ -1470,10 +1475,14 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		BridgeEnrollScript       string
 		PublicNoVNCTLSScript     string
 	}
+	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
+	if cfg.BridgePackageVersion != "" {
+		bridgePackageVersion = cfg.BridgePackageVersion
+	}
 	data := templateData{
 		BootstrapConfig:          cfg,
-		BridgeVersion:            BridgectlVersion,
-		BridgePackageVersion:     strings.TrimPrefix(BridgectlVersion, "v"),
+		BridgeVersion:            "v" + bridgePackageVersion,
+		BridgePackageVersion:     bridgePackageVersion,
 		AVDsJSONB64:              avdsJSONB64,
 		StepCAClientsJSONB64:     stepCAClientsJSONB64,
 		DesktopProfileOwner:      desktopProfile.Owner,

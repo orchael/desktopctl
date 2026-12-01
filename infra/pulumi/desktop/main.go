@@ -165,6 +165,16 @@ func run(ctx *pulumi.Context) error {
 		securityGroupIDs = append(securityGroupIDs, portsSG.ID())
 	}
 
+	instanceTags := pulumi.StringMap{
+		"Name":           pulumi.String(hostname),
+		"managed-by":     pulumi.String("desktopctl"),
+		"desktop-id":     pulumi.String(desktopID),
+		"desktop-name":   pulumi.String(desktopName),
+		"github-owner":   pulumi.String(githubOwner),
+		"environment":    pulumi.String(environment),
+		"workspace-mode": pulumi.String(workspaceMode),
+		"workspace-name": pulumi.String(workspaceName),
+	}
 	instanceArgs := &ec2.InstanceArgs{
 		Ami:                      pulumi.String(amiID),
 		InstanceType:             pulumi.String(instanceType),
@@ -180,16 +190,23 @@ func run(ctx *pulumi.Context) error {
 			Encrypted:           pulumi.Bool(true),
 			DeleteOnTermination: pulumi.Bool(true),
 		},
-		Tags: pulumi.StringMap{
-			"Name":           pulumi.String(hostname),
-			"managed-by":     pulumi.String("desktopctl"),
-			"desktop-id":     pulumi.String(desktopID),
-			"desktop-name":   pulumi.String(desktopName),
-			"github-owner":   pulumi.String(githubOwner),
-			"environment":    pulumi.String(environment),
-			"workspace-mode": pulumi.String(workspaceMode),
-			"workspace-name": pulumi.String(workspaceName),
-		},
+		Tags: instanceTags,
+	}
+	if tenant := cfg.Get("executionTenant"); tenant != "" {
+		if nestedVirtualization || marketType != "on-demand" || workspaceMode != "local" || len(allowedPorts) != 0 {
+			return fmt.Errorf("invalid execution instance configuration")
+		}
+		instanceArgs.MetadataOptions = &ec2.InstanceMetadataOptionsArgs{
+			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"),
+			HttpPutResponseHopLimit: pulumi.Int(1),
+		}
+		for configKey, tag := range map[string]string{
+			"executionTenant": "execution-tenant", "executionLease": "execution-lease",
+			"executionGeneration": "execution-generation", "executionWorkspace": "execution-workspace",
+			"executionProvisionRun": "execution-provision-run", "executionProfile": "execution-profile",
+		} {
+			instanceTags[tag] = pulumi.String(cfg.Require(configKey))
+		}
 	}
 	// NestedVirtualization is set at launch time by the CLI via RunInstances with
 	// CpuOptions.NestedVirtualization=enabled, because the Pulumi AWS Go SDK does

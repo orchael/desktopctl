@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -46,10 +47,10 @@ func TestRepositoryPinsGo126Everywhere(t *testing.T) {
 		`variable "go_version"`,
 		`GoVersion                  = var.go_version`,
 		`go_version=${var.go_version}`,
-		`go_version                    = var.go_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+go_version\s+= var\.go_version$`)
 	for _, want := range []string{
 		"    - name: Remove any existing Go installation",
 		"        path: /usr/local/go",
@@ -69,6 +70,17 @@ func assertFileContains(t *testing.T, name, want string) {
 	}
 	if !strings.Contains(string(contents), want) {
 		t.Errorf("%s must contain %q", name, want)
+	}
+}
+
+func assertFileMatches(t *testing.T, name, pattern string) {
+	t.Helper()
+	contents, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	if !regexp.MustCompile(pattern).Match(contents) {
+		t.Fatalf("%s must match %q", name, pattern)
 	}
 }
 
@@ -205,10 +217,10 @@ func TestAMIConfigurationPinsTerraformVersion(t *testing.T) {
 		`variable "terraform_version"`,
 		`TerraformVersion           = var.terraform_version`,
 		`terraform_version=${var.terraform_version}`,
-		`terraform_version             = var.terraform_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+terraform_version\s+= var\.terraform_version$`)
 }
 
 func TestAMIConfigurationPinsHelmVersion(t *testing.T) {
@@ -233,12 +245,12 @@ func TestAMIConfigurationPinsHelmVersion(t *testing.T) {
 		`HelmVersion                = var.helm_version`,
 		`helm_version=${var.helm_version}`,
 		`helm_sha256=${var.helm_sha256}`,
-		`helm_version                  = var.helm_version`,
 	} {
 		if !strings.Contains(string(template), want) {
 			t.Errorf("Packer template does not propagate Helm pin %q", want)
 		}
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+helm_version\s+= var\.helm_version$`)
 }
 
 func TestAMIPlaybookInstallsPinnedVSCode(t *testing.T) {
@@ -546,10 +558,10 @@ func TestAMIConfigurationPinsPlaywright(t *testing.T) {
 		`variable "playwright_version"`,
 		`PlaywrightVersion          = var.playwright_version`,
 		`playwright_version=${var.playwright_version}`,
-		`playwright_version            = var.playwright_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+playwright_version\s+= var\.playwright_version$`)
 	assertFileContains(t, "playbook.yml", `playwright_version={{ playwright_version }}`)
 }
 

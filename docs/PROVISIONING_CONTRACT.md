@@ -49,3 +49,112 @@ The Desktops worker calls `bootstrap`, `init-foundation --saas`, then `create` w
 The SaaS foundation stays closed by default. Set `desktop.public_novnc: true` and `desktop.public_hostname` to the centrally managed DNS name to enable direct browser access. Pulumi manages TCP 8443 for token-authenticated noVNC and TCP 80 for ACME HTTP-01 validation; cloud-init installs matching UFW rules, obtains the desktop certificate, configures the native `/novnc/` path and access-token base URL, and enables certificate renewal on the desktop. Browser and WebSocket traffic go straight to that hostname, without a console proxy.
 
 An orchestrator using this mode must call `create --defer-readiness`, publish the desktop A record after EC2 launch, and then verify cloud-init and desktop health before marking its job READY. This avoids waiting for a certificate while withholding the DNS record needed to issue it. The default CLI readiness behavior is unchanged. Use baked image packages without forcing `--bootstrap-packages` to avoid replacing the image's Docker CE packages with distribution packages.
+
+## Crew execution workspace host command
+
+The Linux desktopctl binary exposes an internal
+`execution-workspace <prepare|status|cleanup>` command for invocation by the
+authenticated host transport account. It accepts one bounded JSON object on
+stdin and replies with JSON containing `protocolVersion: 1`. Every operation requires a Console `leaseId` and
+positive `generation`; prepare additionally requires a GitHub
+`repository` in owner/name form and a full lowercase `baseRevision` commit
+SHA. It checks out the exact revision detached, using public HTTPS and no
+credentials. Ready means the checkout succeeded and its HEAD matched at
+preparation. It returns a stable `workspaceRef` and the bound revision.
+
+A protected local state file and a host lock retain the highest generation and
+reject stale or conflicting requests. Cleanup removes only the checkout named
+for its fence and persists a tombstone before reuse. In particular, a cleanup
+received before a delayed prepare prevents that prepare from creating a new
+checkout. The host command leaves enrollment, daemon state, and existing
+workspace mounts alone.
+
+Console already has authenticated SSM invocation for bootstrap and access. The Console execution worker expects a released binary at
+`/usr/local/bin/desktopctl` on the target desktop. The desktop image needs to
+carry that binary before execution dispatch can be enabled. There is no supported private-repository credential path for this
+command. Before reuse, the runtime must stop the previous execution and verify
+process termination; directory cleanup alone cannot terminate a session or
+isolate two processes running as the same host user. No existing SSM policy,
+desktop bootstrap, or daemon configuration is changed by this command.
+
+### Execution host startup
+
+The bound execution CREATE plan includes the reviewed Debian `bridgeVersion`.
+The launcher checks it against the private AMI's `BridgeVersion` tag and
+renders the same exact version into cloud-init. A candidate with a different
+package version is rejected before provisioning.
+
+The `execution-v1` profile renders `desktopctl execution-host` and
+`desktopctl execution-bridge-work <lease-id>` units. The host command requires
+a root-owned `0600` configuration with the GitHub, agents, and Bridge references
+under the same Dev owner and region. The work command requires the
+`desktop-execution` UID and GID and kernel `NoNewPrivileges`.
+
+The host obtains its Desktops HTTPS origin, exact instance ID and bearer
+from root-owned `0600` `/etc/desktopctl/execution-authority.json`.
+Provision that file only through the independently verified image authority.
+The verifier must bind the bearer digest to the active lease generation and
+instance isolation proof. It must keep the bearer out of cloud-init, SSM
+parameters, and the run environment.
+
+The broker calls `executionGitHostBegin` before the operation and
+`executionGitHostFinish` after it returns successfully through the existing
+worker callback endpoint. Both calls bind the exact published command digest
+and a host attempt ID. A lost begin response does not authorize an effect.
+The reservation blocks cleanup until host completion and exact terminal SSM
+evidence agree. The execution profile remains preview-only until authority
+installation and the Bridge work transport are verified.
+
+The same boundary needs a Bridge provider transport that can consume the
+existing `agents` secret from the protected side. The adapter selects supported
+provider fields only. The work process must receive neither the secret document
+nor GitHub, Bridge enrollment, or cloud credentials.
+
+## Isolated Codex inference
+
+The desktopctl host relay accepts HTTP `POST /v1/responses` on a dedicated
+Unix listener supplied by the privileged launcher. It authenticates Linux
+`SO_PEERCRED` against the dedicated `desktop-execution` UID. The launcher
+supplies the approved model, workspace UUID and prepared lease generation.
+Bridge must hold an authoritative provider fence for each call and cancel the
+call context on lease loss. The relay confirms the persisted checkout matches
+the exact repository and base revision before retrieving the account's
+default `agents` secret. Only `OPENAI_API_KEY` is used, in the authorization
+header of a fixed HTTPS request. The agent receives no provider credentials.
+
+Codex app-server 0.166.0 supports a custom Responses provider over HTTP with
+`requires_openai_auth=false`, `supports_websockets=false`, no `env_key` and
+web search disabled. A completed turn with that configuration was verified
+against a disposable loopback Responses fixture in an empty Codex home.
+Bridge must supply a lease-private adapter from that HTTP endpoint to the
+authenticated Unix socket. An ordinary shared loopback listener does not
+authenticate the run identity. The production work entry point stays closed
+until Bridge supplies that adapter and the held fence.
+
+The bounded relay accepts text and local tool calls. It requires
+`store:false` and `stream:true`, buffers the bounded response until a
+successful completion, and rejects redirects, hosted tools and provider
+error bodies. The trusted preflight uses a constant prompt and requires
+completed text output. Provider capability alone does not establish runtime
+readiness. The protected launcher must also verify the app-server path,
+containment and termination contract.
+
+The privileged fresh-host launcher calls
+`RunFreshExecutionProvider(ctx, binding, fence, adapter, clientForRegion)`
+after the workspace checkout is prepared. `binding` carries the lease ID,
+generation, independent workspace UUID, repository, base revision, approved
+model and dedicated run UID. The fence holds this exact binding for the
+entire preflight, work session and cleanup. It must cancel its callback
+context on expiry, release or loss of authoritative state. The existing Git
+host authority is scoped to recorded Git operations.
+
+The protected regional client selects the existing default `agents` secret.
+The launcher receives only a fresh Unix socket path through the blocking
+`adapter(ctx, unixSocket)` callback, after completed inference preflight.
+The socket is owned by the run UID with mode `0600` inside a root-owned
+directory with mode `0711`. The adapter must stop its private HTTP listener
+and isolated work process on cancellation before returning. Desktopctl
+closes and drains the relay and removes its socket and directory before
+returning to the authority. This cleanup does not itself prove process-tree
+termination. The existing work command stays unavailable until Bridge
+provides both the adapter and shared authority.

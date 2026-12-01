@@ -1203,6 +1203,7 @@
         that: vscode_cli_version.stdout_lines[0] == (vscode_version | regex_replace('-.*$', ''))
 
     - name: Add bridgectl apt signing key
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.get_url:
         url: https://orchael.github.io/bridgectl/apt/bridgectl-archive-keyring.asc
         dest: /etc/apt/keyrings/bridgectl.asc
@@ -1219,6 +1220,7 @@
       changed_when: false
 
     - name: Add bridgectl apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/bridgectl.list
         content: |
@@ -1226,10 +1228,60 @@
         mode: "0644"
 
     - name: Install bridgectl from signed apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.apt:
         name: "bridgectl={{ bridgectl_version | regex_replace('^v', '') }}"
         state: present
         update_cache: true
+
+    - name: Install the pinned execution bridgectl package
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Require reviewed Bridge package and digest
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256') is match('^[0-9a-f]{64}$')
+
+        - name: Copy the reviewed Debian package
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') }}"
+            dest: /var/tmp/desktopctl-execution-bridgectl.deb
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Hash the copied Debian package
+          ansible.builtin.stat:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            checksum_algorithm: sha256
+          register: execution_bridge_package
+
+        - name: Verify the copied package digest before inspection or installation
+          ansible.builtin.assert:
+            that: execution_bridge_package.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256')
+
+        - name: Read the pinned package identity
+          ansible.builtin.command:
+            argv: [dpkg-deb, --field, /var/tmp/desktopctl-execution-bridgectl.deb, Package, Version, Architecture]
+          register: execution_bridge_metadata
+          changed_when: false
+
+        - name: Require the exact reviewed amd64 package identity
+          ansible.builtin.assert:
+            that:
+              - "'Package: bridgectl' in execution_bridge_metadata.stdout_lines"
+              - "('Version: ' + bridgectl_version) in execution_bridge_metadata.stdout_lines"
+              - "'Architecture: amd64' in execution_bridge_metadata.stdout_lines"
+
+        - name: Install the execution package with its supporting files
+          ansible.builtin.apt:
+            deb: /var/tmp/desktopctl-execution-bridgectl.deb
+
+        - name: Remove the transferred execution package
+          ansible.builtin.file:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            state: absent
 
     - name: Add Tailscale apt signing key
       ansible.builtin.get_url:
@@ -1557,35 +1609,88 @@
         group: root
         mode: "0644"
 
-    - name: Configure npm for GitHub Packages
-      ansible.builtin.copy:
-        content: |
-          @orchael:registry=https://npm.pkg.github.com
-          //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
-        dest: /root/.npmrc
-        owner: root
-        group: root
-        mode: "0600"
-      no_log: true
+    - name: Install the desktop web application from GitHub Packages
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length == 0
+      block:
+        - name: Configure npm for GitHub Packages
+          ansible.builtin.copy:
+            content: |
+              @orchael:registry=https://npm.pkg.github.com
+              //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
+            dest: /root/.npmrc
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
 
-    - name: Install @orchael/desktopctl from GitHub Packages
-      ansible.builtin.shell: |
-        npm install --prefix /opt/desktopctl/web @orchael/desktopctl@{{ desktop_web_version }}
-      args:
-        creates: /opt/desktopctl/web/node_modules/@orchael/desktopctl/server-dist/index.js
+        - name: Install @orchael/desktopctl from GitHub Packages
+          ansible.builtin.shell: |
+            npm install --prefix /opt/desktopctl/web @orchael/desktopctl@{{ desktop_web_version }}
+          args:
+            creates: /opt/desktopctl/web/node_modules/@orchael/desktopctl/server-dist/index.js
 
-    - name: Set ownership of /opt/desktopctl/web
-      ansible.builtin.file:
-        path: /opt/desktopctl/web
-        state: directory
-        owner: ubuntu
-        group: ubuntu
-        recurse: true
+        - name: Set ownership of /opt/desktopctl/web
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            state: directory
+            owner: ubuntu
+            group: ubuntu
+            recurse: true
 
-    - name: Remove npm auth token
-      ansible.builtin.file:
-        path: /root/.npmrc
-        state: absent
+        - name: Remove npm auth token
+          ansible.builtin.file:
+            path: /root/.npmrc
+            state: absent
+
+    - name: Install the reviewed private candidate web application
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length > 0
+      block:
+        - name: Require the private execution candidate tooling
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_REVISION') is match('^[0-9a-f]{40}$')
+
+        - name: Protect the candidate web directory
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Create private temporary directory for web inputs
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: desktopctl-web
+          register: candidate_web_inputs
+
+        - name: Copy and install reviewed inputs
+          block:
+            - name: Copy the local package and lockfile
+              ansible.builtin.copy:
+                src: "{{ lookup('ansible.builtin.env', item.env) }}"
+                dest: "{{ candidate_web_inputs.path }}/{{ item.name }}"
+                mode: "0600"
+              loop:
+                - { env: DESKTOPCTL_EXECUTION_WEB_PACKAGE, name: package.tgz }
+                - { env: DESKTOPCTL_EXECUTION_WEB_LOCKFILE, name: pnpm-lock.yaml }
+
+            - name: Verify and install locked desktop web production inputs
+              ansible.builtin.script: >-
+                files/install-execution-web.sh
+                {{ (candidate_web_inputs.path + '/package.tgz') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE_SHA256') | quote }}
+                {{ (candidate_web_inputs.path + '/pnpm-lock.yaml') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_LOCKFILE_SHA256') | quote }}
+                /opt/desktopctl/web/node_modules/@orchael/desktopctl
+                {{ desktop_web_version | quote }}
+              args:
+                executable: /bin/bash
+          always:
+            - name: Remove temporary desktop web inputs
+              ansible.builtin.file:
+                path: "{{ candidate_web_inputs.path }}"
+                state: absent
 
     - name: Install Amazon CloudWatch agent
       ansible.builtin.shell: |
@@ -1942,3 +2047,57 @@
           novnc_desktop_version={{ novnc_desktop_version }}
           packages_pre_installed=true
           build_date={{ ansible_date_time.iso8601 }}
+
+    - name: Install and verify the private execution candidate toolchain
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Install the reviewed execution candidate CLI
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') }}"
+            dest: /usr/local/bin/desktopctl
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Hash the installed candidate CLI
+          ansible.builtin.stat:
+            path: /usr/local/bin/desktopctl
+            checksum_algorithm: sha256
+          register: execution_cli_artifact
+
+        - name: Verify the pinned candidate CLI digest
+          ansible.builtin.assert:
+            that:
+              - execution_cli_artifact.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256')
+
+        - name: Locate the execution isolation probe tools
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: true
+          loop:
+            - /usr/bin/sudo
+            - /usr/bin/curl
+            - /usr/sbin/runuser
+            - /usr/sbin/iptables
+            - /usr/sbin/ip6tables
+          register: execution_isolation_tools
+
+        - name: Require executable isolation probe tools
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+              - item.stat.executable
+          loop: "{{ execution_isolation_tools.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Verify installed execution host identities and capability
+          ansible.builtin.script: files/verify-execution-toolchain.py
+          args:
+            executable: /usr/bin/python3
+          environment:
+            EXECUTION_DESKTOPCTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256') }}"
+            EXECUTION_DESKTOPCTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_REVISION') }}"
+            EXECUTION_BRIDGECTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_BINARY_SHA256') }}"
+            EXECUTION_BRIDGECTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_REVISION') }}"
+          changed_when: false
