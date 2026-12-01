@@ -41,7 +41,16 @@ func init() {
 }
 
 func connectExecutionGitBroker(ctx context.Context) (io.ReadWriteCloser, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", "/run/desktopctl/execution-git.sock")
+	const path = "/run/desktopctl/execution-git.sock"
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0600 {
+		return nil, executionworkspace.ErrGitUnavailable
+	}
+	state, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || state.Uid != 0 {
+		return nil, executionworkspace.ErrGitUnavailable
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 	if err != nil {
 		return nil, executionworkspace.ErrGitUnavailable
 	}

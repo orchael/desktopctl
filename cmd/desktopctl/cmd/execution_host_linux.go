@@ -4,6 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"time"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
@@ -11,9 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/orchael/desktopctl/internal/executionworkspace"
 	"github.com/spf13/cobra"
-	"io"
-	"os"
-	"time"
 )
 
 func init() {
@@ -91,6 +93,9 @@ func init() {
 			if err != nil {
 				return err
 			}
+			if err := awaitExecutionBroker(ctx, startExecutionBroker, connectExecutionGitBroker); err != nil {
+				return err
+			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"authorityDigest": digest})
 		},
 	}
@@ -165,4 +170,32 @@ func init() {
 		},
 	}
 	rootCmd.AddCommand(host, work, install, retrieve, probe, receiptKey, imageCapabilities)
+}
+
+func startExecutionBroker(ctx context.Context) error {
+	return exec.CommandContext(ctx, "/usr/bin/systemctl", "start", "desktopctl-execution-broker.service").Run()
+}
+
+func awaitExecutionBroker(ctx context.Context, start func(context.Context) error, connect func(context.Context) (io.ReadWriteCloser, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if ctx.Err() != nil || start(ctx) != nil {
+		return executionworkspace.ErrExecutionAuthority
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		conn, err := connect(ctx)
+		if err == nil && conn != nil {
+			if conn.Close() != nil || ctx.Err() != nil {
+				return executionworkspace.ErrExecutionAuthority
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return executionworkspace.ErrExecutionAuthority
 }
