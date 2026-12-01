@@ -329,7 +329,7 @@ build {
     extra_arguments = [
       "--extra-vars", "go_version=${var.go_version} go_sha256=${var.go_sha256} uv_version=${var.uv_version} uv_sha256=${var.uv_sha256} nvm_ref=${var.nvm_ref} pyenv_ref=${var.pyenv_ref} rustup_version=${var.rustup_version} rustup_sha256=${var.rustup_sha256} rust_toolchain_version=${var.rust_toolchain_version} nodejs_version=${var.nodejs_version} awscli_version=${var.awscli_version} awscli_sha256=${var.awscli_sha256} flutter_version=${var.flutter_version} android_cmdline_tools_version=${var.android_cmdline_tools_version} bridgectl_version=${var.bridgectl_version} tailscale_version=${var.tailscale_version} helm_version=${var.helm_version} helm_sha256=${var.helm_sha256} terraform_version=${var.terraform_version} vscode_version=${var.vscode_version} vscode_sha256=${var.vscode_sha256} playwright_version=${var.playwright_version} desktop_web_version=${var.desktop_web_version} novnc_desktop_version=${var.novnc_desktop_version}",
     ]
-    ansible_env_vars = [
+    ansible_env_vars = concat([
       "ANSIBLE_HOST_KEY_CHECKING=False",
       "ANSIBLE_COLLECTIONS_PATH=/tmp/desktopctl-collections",
       "ANSIBLE_COLLECTIONS_SCAN_SYS_PATH=False",
@@ -342,7 +342,7 @@ build {
       "DESKTOPCTL_EXECUTION_WEB_LOCKFILE=${var.execution_web_lockfile}",
       "DESKTOPCTL_EXECUTION_WEB_LOCKFILE_SHA256=${var.execution_web_lockfile_sha256}",
       "DESKTOPCTL_EXECUTION_WEB_REVISION=${var.execution_web_revision}",
-    ]
+    ], local.execution_candidate ? ["ANSIBLE_SSH_TRANSFER_METHOD=piped"] : [])
   }
 
   post-processor "manifest" {
