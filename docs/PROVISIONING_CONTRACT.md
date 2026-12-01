@@ -133,3 +133,23 @@ error bodies. The trusted preflight uses a constant prompt and requires
 completed text output. Provider capability alone does not establish runtime
 readiness. The protected launcher must also verify the app-server path,
 containment and termination contract.
+
+The privileged fresh-host launcher calls
+`RunFreshExecutionProvider(ctx, binding, fence, adapter, clientForRegion)`
+after the workspace checkout is prepared. `binding` carries the lease ID,
+generation, independent workspace UUID, repository, base revision, approved
+model and dedicated run UID. The fence holds this exact binding for the
+entire preflight, work session and cleanup. It must cancel its callback
+context on expiry, release or loss of authoritative state. The existing Git
+host authority is scoped to recorded Git operations.
+
+The protected regional client selects the existing default `agents` secret.
+The launcher receives only a fresh Unix socket path through the blocking
+`adapter(ctx, unixSocket)` callback, after completed inference preflight.
+The socket is owned by the run UID with mode `0600` inside a root-owned
+directory with mode `0711`. The adapter must stop its private HTTP listener
+and isolated work process on cancellation before returning. Desktopctl
+closes and drains the relay and removes its socket and directory before
+returning to the authority. This cleanup does not itself prove process-tree
+termination. The existing work command stays unavailable until Bridge
+provides both the adapter and shared authority.

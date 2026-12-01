@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -65,11 +66,7 @@ func VerifyCodexProviderInference(ctx context.Context, binding CodexProviderBind
 }
 
 func hostCodexProvider(binding CodexProviderBinding, client ExecutionSecrets, fence CodexProviderFence) (codexProviderRelay, error) {
-	if os.Geteuid() != 0 || client == nil || fence == nil {
-		return codexProviderRelay{}, ErrBridgeWorkUnavailable
-	}
-	account, err := user.Lookup("desktop-execution")
-	if err != nil || account.Uid != strconv.FormatUint(uint64(binding.RunUID), 10) {
+	if os.Geteuid() != 0 || client == nil || fence == nil || !isCodexRunUID(binding.RunUID) {
 		return codexProviderRelay{}, ErrBridgeWorkUnavailable
 	}
 	config, err := readRootPrivateFile("/etc/desktopctl/execution-bootstrap.json")
@@ -84,6 +81,11 @@ func hostCodexProvider(binding CodexProviderBinding, client ExecutionSecrets, fe
 		return codexProviderRelay{}, ErrBridgeWorkUnavailable
 	}
 	return relay, nil
+}
+
+func isCodexRunUID(uid uint32) bool {
+	account, err := user.Lookup("desktop-execution")
+	return err == nil && uid > 0 && account.Uid == strconv.FormatUint(uint64(uid), 10)
 }
 
 func (r codexProviderRelay) verifyInference(ctx context.Context) error {
@@ -116,13 +118,26 @@ type codexPeerUID struct{}
 
 func (r codexProviderRelay) serve(ctx context.Context, listener *net.UnixListener) error {
 	active := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var requests sync.WaitGroup
+	closed := false
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				out.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			select {
 			case active <- struct{}{}:
+				requests.Add(1)
+				mu.Unlock()
+				defer requests.Done()
 				defer func() { <-active }()
 				r.handle(out, req)
 			default:
+				mu.Unlock()
 				out.WriteHeader(http.StatusTooManyRequests)
 			}
 		}),
@@ -150,7 +165,13 @@ func (r codexProviderRelay) serve(ctx context.Context, listener *net.UnixListene
 	server.SetKeepAlivesEnabled(false)
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err := server.Serve(listener)
+	mu.Lock()
+	closed = true
+	mu.Unlock()
+	_ = server.Close()
+	requests.Wait()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return ErrBridgeWorkUnavailable
 	}
 	return nil
