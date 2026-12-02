@@ -86,6 +86,7 @@ User=root
 Group=root
 UMask=0077
 LimitCORE=0
+NoNewPrivileges=yes
 Delegate=yes
 DelegateSubgroup=supervisor
 KillMode=control-group

@@ -158,3 +158,41 @@ closes and drains the relay and removes its socket and directory before
 returning to the authority. This cleanup does not itself prove process-tree
 termination. The existing work command stays unavailable until Bridge
 provides both the adapter and shared authority.
+
+## Protected process placement
+
+The private execution image policy ties the reviewed AMI to the customer
+account, approved profile, binary digests, and Bridge package identity.
+Desktopctl rejects public execution candidates at bake and at CREATE. Packer
+omits public launch permissions for the execution profile. Desktops also
+requires the approved image owner to match the customer account and rejects
+a public image or additional launch permissions. These are provenance and
+admission controls. GitHub, agent, and Bridge enrollment credentials are
+selected during fresh-host setup and are not image build inputs.
+
+A credential-free public image can supply base operating system files. The
+supported source is the separately reviewed public noVNC base. A normal
+desktopctl public bake lacks the pinned execution artifact and receives no
+execution admission under the current policy. Direct use of a public
+execution image would require reviewed changes on both sides of CREATE
+and equivalent image and host isolation evidence.
+
+Desktopctl's staged Linux placement primitive requires the root broker's
+protected delegated cgroup, no-new-privileges, the exact prepared workspace,
+the dedicated run UID and GID, and a bounded synchronous local start gate.
+`ProtectedRunBinding` carries the workspace, distinct workspace UUID, start
+effect ID, session ID, attempt ID and command digest. For this proposed
+launcher contract, the command digest hashes compact Go JSON of
+`{"version":1,"argv":[...]}`, with the installed `/usr/bin/bridgectl`
+entry point implicit. The gate must match these bytes and the complete
+Desktops hold and lease identity using its protected journal.
+
+The primitive creates an attempt-specific root-owned leaf, then uses
+`clone3(CLONE_INTO_CGROUP)` through Go's `UseCgroupFD`. There is no
+post-start migration fallback. The child receives only a fixed PATH and
+HOME and no supplemental groups or inherited credential descriptors. The
+leaf remains reserved on uncertain start. A leader exit alone is not
+termination proof. The protected launcher still needs equivalent
+mount and private network confinement for any direct child, a deployed
+shared gate, and a trusted cgroup termination verifier before wiring the
+primitive to a production entry point.
