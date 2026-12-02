@@ -2051,6 +2051,23 @@
     - name: Install and verify the private execution candidate toolchain
       when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
       block:
+        - name: Read systemd version for execution delegation
+          ansible.builtin.command: /usr/bin/systemctl --version
+          register: execution_systemd_version
+          changed_when: false
+
+        - name: Find the unified cgroup controller file
+          ansible.builtin.stat:
+            path: /sys/fs/cgroup/cgroup.controllers
+          register: execution_cgroup_controllers
+
+        - name: Require execution cgroup v2 and DelegateSubgroup support
+          ansible.builtin.assert:
+            that:
+              - execution_systemd_version.stdout_lines[0].split()[0] == 'systemd'
+              - execution_systemd_version.stdout_lines[0].split()[1] | int >= 254
+              - execution_cgroup_controllers.stat.isreg | default(false)
+
         - name: Install the reviewed execution candidate CLI
           ansible.builtin.copy:
             src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') }}"
