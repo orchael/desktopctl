@@ -20,7 +20,7 @@
     "github-pr-copilot-cycle",
     "ballast-audit"
   ],
-  "ballastVersion": "5.21.3",
+  "ballastVersion": "5.24.0",
   "languages": [
     "typescript",
     "go",
@@ -33,8 +33,7 @@
       "packer"
     ],
     "docker": [
-      ".",
-      "nginx"
+      "."
     ],
     "go": [
       ".",

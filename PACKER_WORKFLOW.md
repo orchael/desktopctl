@@ -11,7 +11,9 @@ runtime-only work: TLS certificates, secret injection, workspace setup, and repo
 Review `packer/variables.pkrvars.hcl` before building:
 
 ```hcl
-bridgectl_version = "v1.6.0"
+bridgectl_version = "v1.8.0"
+bilge_version     = "v2.2.4"
+bilge_sha256      = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 go_version        = "1.26.0"
 uv_version        = "0.12.3"
 ```
@@ -22,7 +24,8 @@ image with a different installed package. This does not upgrade existing desktop
 
 The Packer build starts from the latest public `novnc-desktop-ubuntu-24.04-elementary-*` AMI in
 each requested region. The resulting image adds Docker, GitHub CLI, Python, Go, uv, Homebrew,
-Ansible, AWS CLI, neovim, Node.js, provider runtimes, and a pinned `bridgectl` package.
+Ansible, AWS CLI, neovim, Node.js, provider runtimes, a pinned `bridgectl` package, and
+Bilge from a checksum-verified release archive.
 
 ## Build
 
@@ -67,6 +70,7 @@ The preview must reference the active AMI ID. After creating a desktop, verify t
 desktopctl doctor <desktop-id>
 desktopctl ssh <desktop-id> -- 'docker version && gh --version && go version'
 desktopctl ssh <desktop-id> -- 'sudo -u ubuntu /home/linuxbrew/.linuxbrew/bin/ballast --version'
+desktopctl ssh <desktop-id> -- 'bilge --version && bilge scan'
 ```
 
 ## Troubleshooting

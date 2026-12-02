@@ -23,7 +23,7 @@ var bridgeEnrollScript string
 
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
-	BridgectlVersion      = "v1.6.0"
+	BridgectlVersion      = "v1.8.0"
 	DefaultNoVNCHTTPPort  = 8080
 	DefaultNoVNCHTTPSPort = 8443
 )

@@ -13,7 +13,17 @@ packer {
 
 variable "bridgectl_version" {
   type        = string
-  description = "bridgectl release tag (e.g. v1.6.0)"
+  description = "bridgectl release tag (e.g. v1.8.0)"
+}
+
+variable "bilge_version" {
+  type        = string
+  description = "Pinned Bilge release tag (e.g. v2.2.4)"
+}
+
+variable "bilge_sha256" {
+  type        = string
+  description = "SHA-256 of the pinned Bilge linux-amd64 release archive"
 }
 
 variable "tailscale_version" {
@@ -294,6 +304,7 @@ source "amazon-ebs" "ubuntu" {
     DesktopctlMajor            = var.desktopctl_major
     BuildDate                  = var.build_date
     BridgeVersion              = local.bridge_version
+    BilgeVersion               = var.bilge_version
     TailscaleVersion           = var.tailscale_version
     HelmVersion                = var.helm_version
     TerraformVersion           = var.terraform_version
@@ -362,7 +373,7 @@ build {
     galaxy_file          = "${path.root}/requirements.yml"
     galaxy_force_install = true
     extra_arguments = [
-      "--extra-vars", "go_version=${var.go_version} go_sha256=${var.go_sha256} uv_version=${var.uv_version} uv_sha256=${var.uv_sha256} nvm_ref=${var.nvm_ref} pyenv_ref=${var.pyenv_ref} rustup_version=${var.rustup_version} rustup_sha256=${var.rustup_sha256} rust_toolchain_version=${var.rust_toolchain_version} nodejs_version=${var.nodejs_version} awscli_version=${var.awscli_version} awscli_sha256=${var.awscli_sha256} flutter_version=${var.flutter_version} android_cmdline_tools_version=${var.android_cmdline_tools_version} bridgectl_version=${local.bridge_version} tailscale_version=${var.tailscale_version} helm_version=${var.helm_version} helm_sha256=${var.helm_sha256} terraform_version=${var.terraform_version} vscode_version=${var.vscode_version} vscode_sha256=${var.vscode_sha256} playwright_version=${var.playwright_version} desktop_web_version=${var.desktop_web_version} novnc_desktop_version=${var.novnc_desktop_version}",
+      "--extra-vars", "go_version=${var.go_version} go_sha256=${var.go_sha256} uv_version=${var.uv_version} uv_sha256=${var.uv_sha256} nvm_ref=${var.nvm_ref} pyenv_ref=${var.pyenv_ref} rustup_version=${var.rustup_version} rustup_sha256=${var.rustup_sha256} rust_toolchain_version=${var.rust_toolchain_version} nodejs_version=${var.nodejs_version} awscli_version=${var.awscli_version} awscli_sha256=${var.awscli_sha256} flutter_version=${var.flutter_version} android_cmdline_tools_version=${var.android_cmdline_tools_version} bridgectl_version=${local.bridge_version} bilge_version=${var.bilge_version} bilge_sha256=${var.bilge_sha256} tailscale_version=${var.tailscale_version} helm_version=${var.helm_version} helm_sha256=${var.helm_sha256} terraform_version=${var.terraform_version} vscode_version=${var.vscode_version} vscode_sha256=${var.vscode_sha256} playwright_version=${var.playwright_version} desktop_web_version=${var.desktop_web_version} novnc_desktop_version=${var.novnc_desktop_version}",
     ]
     ansible_env_vars = concat([
       "ANSIBLE_HOST_KEY_CHECKING=False",
@@ -393,6 +404,7 @@ build {
       desktopctl_major                = var.desktopctl_major
       build_date                      = var.build_date
       bridge_version                  = local.bridge_version
+      bilge_version                   = var.bilge_version
       tailscale_version               = var.tailscale_version
       helm_version                    = var.helm_version
       terraform_version               = var.terraform_version

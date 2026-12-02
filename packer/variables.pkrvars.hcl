@@ -1,4 +1,6 @@
-bridgectl_version             = "v1.6.0"
+bridgectl_version             = "v1.8.0"
+bilge_version                 = "v2.2.4"
+bilge_sha256                  = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 tailscale_version             = "1.98.9"
 helm_version                  = "v4.3.1"
 helm_sha256                   = "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b"

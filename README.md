@@ -589,7 +589,9 @@ The CLI looks for `packer/variables.pkrvars.hcl` by default (override with `--va
 ```hcl
 # packer/variables.pkrvars.hcl
 aws_region              = "us-east-2"   # dev region; use us-east-1 for prod, us-west-2 for test
-bridgectl_version       = "v1.6.0"
+bridgectl_version       = "v1.8.0"
+bilge_version           = "v2.2.4"
+bilge_sha256            = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 tailscale_version       = "1.98.9"
 helm_version            = "v4.3.1"
 helm_sha256             = "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b"
@@ -598,7 +600,7 @@ go_version              = "1.26.0"
 uv_version              = "0.12.3"
 ```
 
-Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.6.0`). Rebuild the CLI and the AMI together when changing this pin: pre-baked desktops report a provisioning error if the installed package differs from the CLI's expectation. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `helm_sha256` pin must match the official `helm_version` linux-amd64 release archive.
+Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.8.0`). Rebuild the CLI and the AMI together when changing this pin: pre-baked desktops report a provisioning error if the installed package differs from the CLI's expectation. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
 
 The AMI also bakes Playwright `1.63.0` and its matching Chromium and headless browser into `/opt/desktopctl/playwright-browsers`. `PLAYWRIGHT_BROWSERS_PATH` is set for desktop logins and systemd services; project tests still use their own `@playwright/test` dependency. To reuse the baked browser without downloads, pin the project to the same Playwright version and run its normal test command. A different Playwright version may require a different browser revision; install that revision into a project-specific path or update the AMI pin and rebuild. The Packer bake launches headless Chromium as `ubuntu`, and a fresh desktop should be checked with a minimal project-local test using `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and network access disabled. Existing desktops need replacement with the new AMI. GitHub-hosted CI continues installing Chromium separately.
 
@@ -664,6 +666,8 @@ The AMI is built on top of the latest `novnc-desktop-ubuntu-24.04-elementary` ba
 - AWS CLI v2
 - neovim (via snap)
 - Homebrew
+- Ballast (via its Homebrew tap)
+- Bilge, including `bilge-linux`, `dev-cache`, and `git-cleaner` (verified release archive; version and SHA-256 from `bilge_version` and `bilge_sha256` vars). Run `bilge scan` for a dry run; cleanup is operator initiated.
 - Helm (verified release archive; version and SHA-256 from `helm_version` and `helm_sha256` vars)
 - tfenv (via Homebrew) with Terraform 1.16.5 installed and selected (version from `terraform_version` var)
 - Visual Studio Code stable (Microsoft's signed apt repository; version from `vscode_version` var)
