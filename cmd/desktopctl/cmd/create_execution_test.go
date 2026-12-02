@@ -50,7 +50,7 @@ func TestExecutionCreateBindingRejectsAMIProfileOrTenantSubstitution(t *testing.
 		WorkspaceID: "21234567-0123-0123-0123-012345678901", ProvisionRunID: "31234567-0123-0123-0123-012345678901",
 		ProfileID: "41234567-0123-0123-0123-012345678901", Generation: 1,
 		ImageID: "ami-0123456789abcdef0", ImageOwner: "520473892387", InstanceType: "t3.large",
-		BinarySHA: strings.Repeat("a", 64), BridgeVersion: "1.6.0+reviewed", Repository: "biokeytic-io/release-board", BaseRevision: strings.Repeat("b", 40),
+		BinarySHA: strings.Repeat("a", 64), BridgeVersion: "1.8.0+reviewed", Repository: "biokeytic-io/release-board", BaseRevision: strings.Repeat("b", 40),
 	}
 	payload, err := json.Marshal(binding)
 	if err != nil {
@@ -78,7 +78,7 @@ func TestExecutionCreateBindingRejectsAMIProfileOrTenantSubstitution(t *testing.
 	if err := binding.verifyAMI(&image); err != nil {
 		t.Fatal(err)
 	}
-	image.Tags["BridgeVersion"] = "1.6.0"
+	image.Tags["BridgeVersion"] = "1.8.0"
 	if err := binding.verifyAMI(&image); err == nil {
 		t.Fatal("unreviewed Bridge version accepted")
 	}

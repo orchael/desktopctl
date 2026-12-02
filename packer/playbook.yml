@@ -59,6 +59,13 @@
         that: bridgectl_version is defined and bridgectl_version | length > 0
         fail_msg: "bridgectl_version must be set via --extra-vars (defined in packer/variables.pkrvars.hcl)"
 
+    - name: Require pinned Bilge release
+      ansible.builtin.assert:
+        that:
+          - bilge_version is defined and bilge_version is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+          - bilge_sha256 is defined and bilge_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "bilge_version and bilge_sha256 must match the verified release archive"
+
     - name: Require tailscale_version
       ansible.builtin.assert:
         that: tailscale_version is defined and tailscale_version | length > 0
@@ -586,6 +593,40 @@
       args:
         creates: /home/linuxbrew/.linuxbrew/bin/ballast
       become: false
+
+    - name: Download pinned Bilge release
+      ansible.builtin.get_url:
+        url: "https://github.com/everydaydevopsio/bilge-pump/releases/download/{{ bilge_version }}/bilge-{{ bilge_version | regex_replace('^v', '') }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-bilge-{{ bilge_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ bilge_sha256 }}"
+        mode: "0644"
+
+    - name: Create Bilge extraction directory
+      ansible.builtin.file:
+        path: "/tmp/desktopctl-bilge-{{ bilge_version }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract pinned Bilge release
+      ansible.builtin.unarchive:
+        src: "/tmp/desktopctl-bilge-{{ bilge_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-bilge-{{ bilge_version }}"
+        remote_src: true
+        creates: "/tmp/desktopctl-bilge-{{ bilge_version }}/bilge"
+
+    - name: Install Bilge and its Linux task executables
+      ansible.builtin.copy:
+        src: "/tmp/desktopctl-bilge-{{ bilge_version }}/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - bilge
+        - bilge-linux
+        - dev-cache
+        - git-cleaner
 
     - name: Download pinned Helm release
       ansible.builtin.get_url:
@@ -1967,6 +2008,25 @@
     - name: Show ballast version
       ansible.builtin.debug:
         msg: "Ballast version: {{ ballast_ver_out.stdout }}"
+
+    - name: Verify pinned Bilge executables
+      ansible.builtin.command: "/usr/local/bin/{{ item }} --version"
+      loop:
+        - bilge
+        - bilge-linux
+        - dev-cache
+        - git-cleaner
+      register: bilge_ver_out
+      changed_when: false
+      become: false
+
+    - name: Require the pinned Bilge version
+      ansible.builtin.assert:
+        that: item.stdout is match('^version ' ~ (bilge_version | regex_replace('^v', '')) ~ ',')
+        fail_msg: "Bilge version mismatch for {{ item.item }}: {{ item.stdout }}"
+      loop: "{{ bilge_ver_out.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Verify Helm is installed
       ansible.builtin.command: /usr/local/bin/helm version --short

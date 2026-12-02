@@ -473,7 +473,7 @@ func TestExecutionManifestPinsBridgeAndDesktopctlBuildIdentity(t *testing.T) {
 		BinaryPath: "/reviewed/desktopctl", SHA256: strings.Repeat("a", 64), Revision: strings.Repeat("b", 40),
 		Bridge: ExecutionBridge{
 			Package: "/reviewed/bridgectl.deb", PackageSHA: strings.Repeat("c", 64),
-			BinarySHA: strings.Repeat("d", 64), Revision: strings.Repeat("e", 40), Version: "1.6.0+reviewed",
+			BinarySHA: strings.Repeat("d", 64), Revision: strings.Repeat("e", 40), Version: "1.8.0+reviewed",
 		},
 	}
 	data := map[string]string{

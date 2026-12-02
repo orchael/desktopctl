@@ -199,7 +199,7 @@ func TestExecutionHostPinsRequireExactDigestsAndRevisions(t *testing.T) {
 	digest := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	revision := strings.Repeat("a", 40)
 	bridge := packer.ExecutionBridge{Package: path, PackageSHA: digest,
-		BinarySHA: strings.Repeat("b", 64), Version: "1.6.0+reviewed", Revision: strings.Repeat("b", 40)}
+		BinarySHA: strings.Repeat("b", 64), Version: "1.8.0+reviewed", Revision: strings.Repeat("b", 40)}
 	for _, tc := range []struct {
 		name, binary, hash, revision string
 		change                       func(*packer.ExecutionBridge)
