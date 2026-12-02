@@ -553,6 +553,10 @@
         name: android-studio
         classic: true
         state: present
+      register: android_studio_snap
+      until: android_studio_snap is succeeded
+      retries: 5
+      delay: 30
 
     - name: Install Homebrew for Linux
       ansible.builtin.shell: |
