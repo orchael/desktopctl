@@ -1,6 +1,6 @@
 {
   "name": "@orchael/desktopctl",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "type": "module",
   "packageManager": "pnpm@10.27.0",
   "engines": {
