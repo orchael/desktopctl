@@ -34,16 +34,17 @@ Use the Console desktop UUID as the hosted command identifier and show it in cre
 
 1. Register a dedicated public CLI client for each ZITADEL environment. Use authorization code with PKCE and a loopback callback; if the provider's redirect registration cannot support that safely, use an explicitly enabled device authorization grant. The browser's existing Console login is not itself a CLI credential. Request only the Console API audience and human CLI scopes needed for this feature.
 2. Console validates issuer, audience, signature, expiry, and the token's subject on every request. Map that subject to the existing Console user through an explicit account link or the established login identity; never identify users by email alone. Check current organization membership and action role on every request. Logout/revocation and membership removal must take effect without waiting for a long-lived CLI session to expire.
-3. Fetch site metadata from a fixed versioned discovery endpoint. Require HTTPS for non-loopback sites, validate redirect targets and the expected issuer, and key cached credentials by canonical origin and issuer. Never forward a token to a different origin. Support explicit local development origins without weakening production TLS.
+3. Fetch non-secret site metadata from a public, fixed versioned discovery endpoint before authentication. It advertises the site's canonical origin, OIDC issuer, public CLI client ID, supported authorization flow, API version, and available capabilities; it never returns credentials or tenant data. Require HTTPS for non-loopback sites, validate redirect targets and the expected issuer, and key cached credentials by canonical origin and issuer. Never forward a token to a different origin. Support explicit local development origins without weakening production TLS.
 4. Store refresh credentials in the OS credential store when available, with an owner-only file fallback under the user state directory. Keep active site/organization metadata separate from tokens. Never print tokens, put them in flags, or persist them in `config.yaml`. Bound token lifetimes, refresh and HTTP timeouts, response sizes, retries, and polling. `logout` revokes the refresh credential where supported and clears local state.
 
 ## Console API contract
 
-Add a versioned human CLI API under `/api/cli/v1`, separate from browser-cookie and machine-service routes. Return stable JSON fields and error codes. Every endpoint uses the human token and server-side authorization, then calls the same tenant-scoped service functions as the browser:
+Add a versioned human CLI API under `/api/cli/v1`, separate from browser-cookie and machine-service routes. Return stable JSON fields and error codes. `/site` is public for first-time login and returns only the non-secret discovery fields above. Every other endpoint requires the human token and server-side authorization, then calls the same tenant-scoped service functions as the browser:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /site`, `GET /me`, `GET /organizations` | Discover capabilities, verify identity, choose a membership. |
+| `GET /site` | Public discovery of the canonical origin, OIDC issuer, public client ID, authorization flow, API version, and capabilities. |
+| `GET /me`, `GET /organizations` | Verify identity and choose a membership after login. |
 | `GET /organizations/{org}/accounts` | List verified, usable customer account connections and available regions/capabilities. |
 | `GET /organizations/{org}/desktops` and `GET /organizations/{org}/desktops/{id}` | List and inspect tenant desktops, including latest run state. |
 | `POST /organizations/{org}/desktops` | Validate create input, require `Idempotency-Key`, enqueue a create job, return 202 with desktop and run IDs. |
@@ -56,7 +57,7 @@ Expose a **catalog of choices**, not the generated worker YAML: organizations, v
 
 ## Delivery sequence
 
-1. **Console contract and tests:** define `/api/cli/v1` schema and auth scopes; add human-token validation and subject mapping; add membership, role, cross-tenant, revoked-token, and idempotency tests. Reuse browser service functions and add run status. This is the blocking dependency for a useful CLI.
+1. **Console contract and tests:** define `/api/cli/v1` schema and auth scopes; add public discovery and human-token validation and subject mapping; add fresh-login-from-empty-credential-store, membership, role, cross-tenant, revoked-token, and idempotency tests. Reuse browser service functions and add run status. This is the blocking dependency for a useful CLI.
 2. **CLI auth and mode resolution:** refactor root initialization so `login`, `logout`, and hosted commands do not require or load an operator YAML file. Add site discovery, PKCE flow, secure credential storage, context selection, and explicit local/hosted precedence. Keep existing local command tests green.
 3. **Hosted commands:** implement a small typed Console client and route create/list/status/start/stop/terminate through it. Map common flags to Console's supported options and reject unsupported local-only flags with actionable errors. Add idempotency persistence for uncertain create responses, bounded `--wait`, JSON output, and signal cancellation.
 4. **Integration and rollout:** exercise login and all six operations against a disposable Console fixture and database with two organizations; test cross-tenant denial and interrupted requests. Test browser authorization on macOS and Linux. Run a separately authorized real customer-worker lifecycle smoke before declaring hosted provisioning operational. Release the Console API before the CLI, advertise a minimum API version in discovery, and keep the old local config path available as rollback.
