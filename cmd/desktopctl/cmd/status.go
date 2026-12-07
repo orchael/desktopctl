@@ -224,7 +224,8 @@ func printDesktopStatusWithAgentSecret(w io.Writer, d *store.Desktop, region, li
 func statusAgentSecretPath(d *store.Desktop, configuredPath string) string {
 	if d.RestoreSpec != nil && d.RestoreSpec.BootstrapJSON != "" {
 		var boot provision.BootstrapConfig
-		if json.Unmarshal([]byte(d.RestoreSpec.BootstrapJSON), &boot) == nil {
+		if json.Unmarshal([]byte(d.RestoreSpec.BootstrapJSON), &boot) == nil &&
+			boot.AgentSecretPath != "" && containsString(d.Secrets, boot.AgentSecretPath) {
 			return boot.AgentSecretPath
 		}
 	}
