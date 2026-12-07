@@ -224,13 +224,13 @@ func TestDesktopSecretsFreshSnapshotAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovery.Close()
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, token, []string{"/stale"}); err == nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, token, []string{"/stale"}, ""); err == nil {
 		t.Fatal("late disconnected client committed")
 	}
 	if err := recovery.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, newToken, []string{"/new", "/added"}, recovery); err != nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, newToken, []string{"/new", "/added"}, "/new", recovery); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, d.DesktopID)
@@ -241,7 +241,7 @@ func TestDesktopSecretsFreshSnapshotAndRecovery(t *testing.T) {
 
 type failingSecretCommitStore struct{ *store.InMemoryStore }
 
-func (s failingSecretCommitStore) CommitSecretOperation(context.Context, string, string, []string) error {
+func (s failingSecretCommitStore) CommitSecretOperation(context.Context, string, string, []string, string) error {
 	return errors.New("injected metadata failure")
 }
 
@@ -261,7 +261,7 @@ func TestDesktopSecretsFailedCommitRequiresReload(t *testing.T) {
 	if err := op.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, []string{"/new"}, op); err == nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, []string{"/new"}, "/new", op); err == nil {
 		t.Fatal("ignored failed commit")
 	}
 	op.Close()
@@ -300,7 +300,7 @@ func TestDesktopSecretsSSHProtocol(t *testing.T) {
 	if err := op.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, nil, op); err != nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, nil, "", op); err != nil {
 		t.Fatal(err)
 	}
 }

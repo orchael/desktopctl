@@ -23,7 +23,7 @@ var ErrSecretOperationChanged = errors.New("desktop secret operation changed")
 // Begin fences a stale client that lost its SSH connection and remote lock.
 type SecretStore interface {
 	BeginSecretOperation(ctx context.Context, id, token string) (*Desktop, error)
-	CommitSecretOperation(ctx context.Context, id, token string, paths []string) error
+	CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath string) error
 }
 
 var (
@@ -73,11 +73,14 @@ func (s *DynamoStore) BeginSecretOperation(ctx context.Context, id, token string
 	return &d, nil
 }
 
-// CommitSecretOperation updates only the secret paths and timestamp if this
+// CommitSecretOperation updates the secret paths, active agent source, and timestamp if this
 // operation still owns the fence. The token remains until the next Begin.
-func (s *DynamoStore) CommitSecretOperation(ctx context.Context, id, token string, paths []string) error {
+func (s *DynamoStore) CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath string) error {
 	if err := validateSecretOperation(id, token); err != nil {
 		return err
+	}
+	if agentPath != "" && !slices.Contains(paths, agentPath) {
+		return fmt.Errorf("agent secret path %q is not tracked", agentPath)
 	}
 	values := make([]types.AttributeValue, len(paths))
 	for i, path := range paths {
@@ -88,10 +91,11 @@ func (s *DynamoStore) CommitSecretOperation(ctx context.Context, id, token strin
 		Key: map[string]types.AttributeValue{
 			"desktop_id": &types.AttributeValueMemberS{Value: id},
 		},
-		UpdateExpression:    aws.String("SET secrets = :secrets, updated_at = :t"),
+		UpdateExpression:    aws.String("SET secrets = :secrets, agent_secret_path = :agent, updated_at = :t"),
 		ConditionExpression: aws.String("attribute_exists(desktop_id) AND secret_operation_token = :token"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":secrets": &types.AttributeValueMemberL{Value: values},
+			":agent":   &types.AttributeValueMemberS{Value: agentPath},
 			":t":       &types.AttributeValueMemberS{Value: now()},
 			":token":   &types.AttributeValueMemberS{Value: token},
 		},
@@ -118,15 +122,19 @@ func (s *InMemoryStore) BeginSecretOperation(_ context.Context, id, token string
 	return cloneDesktop(d), nil
 }
 
-func (s *InMemoryStore) CommitSecretOperation(_ context.Context, id, token string, paths []string) error {
+func (s *InMemoryStore) CommitSecretOperation(_ context.Context, id, token string, paths []string, agentPath string) error {
 	if err := validateSecretOperation(id, token); err != nil {
 		return err
+	}
+	if agentPath != "" && !slices.Contains(paths, agentPath) {
+		return fmt.Errorf("agent secret path %q is not tracked", agentPath)
 	}
 	d, ok := s.records[id]
 	if !ok || d.SecretOperationToken != token {
 		return ErrSecretOperationChanged
 	}
 	d.Secrets = slices.Clone(paths)
+	d.AgentSecretPath = &agentPath
 	d.UpdatedAt = now()
 	return nil
 }

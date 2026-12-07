@@ -340,6 +340,29 @@ func TestPrintDesktopStatus_usesCurrentAgentSecretAfterUpdate(t *testing.T) {
 	}
 }
 
+func TestPrintDesktopStatus_usesPersistedAgentSecretWithMinimalConfigAfterSwitch(t *testing.T) {
+	agentPath := "/new-agent"
+	d := &store.Desktop{
+		DesktopID:       "d-1",
+		State:           store.StateReady,
+		Secrets:         []string{"/old-agent", agentPath},
+		AgentSecretPath: &agentPath,
+		RestoreSpec: &store.RestoreSpec{
+			BootstrapJSON: `{"AgentSecretPath":"/old-agent"}`,
+		},
+	}
+
+	var buf bytes.Buffer
+	printDesktopStatusWithAgentSecret(&buf, d, "us-east-1", "", "", "")
+	out := buf.String()
+	if !strings.Contains(out, "Agent secret : "+agentPath) {
+		t.Fatalf("persisted agent source not labeled correctly: %s", out)
+	}
+	if !strings.Contains(out, "Secrets      : /old-agent") {
+		t.Fatalf("old agent source not shown as desktop secret: %s", out)
+	}
+}
+
 func TestPrintDesktopStatus_reposAndSecretsAbsentWhenEmpty(t *testing.T) {
 	d := &store.Desktop{DesktopID: "d-1", State: store.StateReady}
 

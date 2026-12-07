@@ -146,7 +146,7 @@ func runSecretsReload(cmd *cobra.Command, args []string) error {
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets reload failed: %w", err)
 	}
-	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, op)
+	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, agentPath, op)
 }
 
 func validateSecretsReloadRequirements(paths []string, desktopRegion, requiredSecret, requiredRegion string) error {
@@ -238,7 +238,7 @@ func runSecretsAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("secrets inject failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, op); err != nil {
+	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, agentPath, op); err != nil {
 		return err
 	}
 
@@ -330,6 +330,7 @@ func runSecretsRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	var script string
+	var agentPath string
 	replaceAgent := cfg.GitHub.AgentSecret != "" && containsString(toRemove, cfg.GitHub.AgentSecret)
 	if len(remainingPaths) == 0 {
 		fmt.Printf("Clearing desktop secret files on %s (%s); removing %d secret(s)...\n", id, d.Hostname, len(toRemove))
@@ -340,14 +341,15 @@ func runSecretsRemove(cmd *cobra.Command, args []string) error {
 			region = cfg.AWS.Region
 		}
 		fmt.Printf("Reloading %d remaining secret(s) on %s (%s); removing %d...\n", len(remainingPaths), id, d.Hostname, len(toRemove))
-		agentPath, desktopPaths := runtimeSecretPaths(cfg.GitHub.AgentSecret, remainingPaths)
+		var desktopPaths []string
+		agentPath, desktopPaths = runtimeSecretPaths(cfg.GitHub.AgentSecret, remainingPaths)
 		script = buildSecretsRemoveReloadScript(agentPath, desktopPaths, region, replaceAgent || agentPath != "")
 	}
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets remove failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, op); err != nil {
+	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, agentPath, op); err != nil {
 		return err
 	}
 
