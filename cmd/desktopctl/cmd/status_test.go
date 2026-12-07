@@ -283,6 +283,27 @@ func TestPrintDesktopStatus_doesNotShowUntrackedConfiguredAgentSecret(t *testing
 	}
 }
 
+func TestPrintDesktopStatus_usesSavedAgentSecretWithMinimalConfig(t *testing.T) {
+	const agentARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:/desktopctl/dev/acme/agents-Ab1234"
+	d := &store.Desktop{
+		DesktopID: "d-1",
+		State:     store.StateReady,
+		Secrets:   []string{agentARN},
+		RestoreSpec: &store.RestoreSpec{
+			BootstrapJSON: `{"AgentSecretPath":"` + agentARN + `"}`,
+		},
+	}
+
+	var buf bytes.Buffer
+	printDesktopStatusWithAgentSecret(&buf, d, "us-east-1", "", "", "")
+	if !strings.Contains(buf.String(), "Agent secret : "+agentARN) {
+		t.Fatalf("saved agent secret not labeled correctly: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), "Secrets      : "+agentARN) {
+		t.Fatalf("agent secret shown as desktop-wide: %s", buf.String())
+	}
+}
+
 func TestPrintDesktopStatus_reposAndSecretsAbsentWhenEmpty(t *testing.T) {
 	d := &store.Desktop{DesktopID: "d-1", State: store.StateReady}
 

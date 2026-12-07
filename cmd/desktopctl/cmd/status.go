@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/orchael/desktopctl/internal/awsx"
+	"github.com/orchael/desktopctl/internal/provision"
 	"github.com/orchael/desktopctl/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -197,7 +198,7 @@ func printDesktopStatusWithAgentSecret(w io.Writer, d *store.Desktop, region, li
 	if len(d.Repos) > 0 {
 		fmt.Fprintf(w, "Repos        : %s\n", strings.Join(d.Repos, ", "))
 	}
-	agentPath, desktopPaths := runtimeSecretPaths(configuredAgentPath, d.Secrets)
+	agentPath, desktopPaths := runtimeSecretPaths(statusAgentSecretPath(d, configuredAgentPath), d.Secrets)
 	if agentPath != "" {
 		fmt.Fprintf(w, "Agent secret : %s\n", agentPath)
 	}
@@ -216,6 +217,18 @@ func printDesktopStatusWithAgentSecret(w io.Writer, d *store.Desktop, region, li
 		fmt.Fprintf(w, "Failure phase: %s\n", d.FailurePhase)
 		fmt.Fprintf(w, "Failure msg  : %s\n", d.FailureMsg)
 	}
+}
+
+// The saved bootstrap source describes how this desktop received the secret.
+// The operator's current config may be minimal or belong to another owner.
+func statusAgentSecretPath(d *store.Desktop, configuredPath string) string {
+	if d.RestoreSpec != nil && d.RestoreSpec.BootstrapJSON != "" {
+		var boot provision.BootstrapConfig
+		if json.Unmarshal([]byte(d.RestoreSpec.BootstrapJSON), &boot) == nil {
+			return boot.AgentSecretPath
+		}
+	}
+	return configuredPath
 }
 
 func reconcileSpotDesktopState(ctx context.Context, s store.Store, d *store.Desktop) error {
