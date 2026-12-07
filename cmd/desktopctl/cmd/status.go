@@ -222,6 +222,11 @@ func printDesktopStatusWithAgentSecret(w io.Writer, d *store.Desktop, region, li
 // The saved bootstrap source describes how this desktop received the secret.
 // The operator's current config may be minimal or belong to another owner.
 func statusAgentSecretPath(d *store.Desktop, configuredPath string) string {
+	// Secret reloads use the current config and may change the agent source
+	// without rewriting the saved bootstrap configuration.
+	if configuredPath != "" && containsString(d.Secrets, configuredPath) {
+		return configuredPath
+	}
 	if d.RestoreSpec != nil && d.RestoreSpec.BootstrapJSON != "" {
 		var boot provision.BootstrapConfig
 		if json.Unmarshal([]byte(d.RestoreSpec.BootstrapJSON), &boot) == nil &&

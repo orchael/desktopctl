@@ -304,19 +304,24 @@ func TestPrintDesktopStatus_usesSavedAgentSecretWithMinimalConfig(t *testing.T) 
 	}
 }
 
-func TestPrintDesktopStatus_usesCurrentAgentSecretWhenSavedSourceIsNotTracked(t *testing.T) {
+func TestPrintDesktopStatus_usesCurrentAgentSecretAfterUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		bootstrapJSON string
 	}{
 		{name: "added after creation", bootstrapJSON: `{}`},
 		{name: "replaced after creation", bootstrapJSON: `{"AgentSecretPath":"/old-agent"}`},
+		{name: "switched with old path retained", bootstrapJSON: `{"AgentSecretPath":"/old-agent"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			secrets := []string{"/new-agent", "/desktop-secret"}
+			if tc.name == "switched with old path retained" {
+				secrets = append(secrets, "/old-agent")
+			}
 			d := &store.Desktop{
 				DesktopID: "d-1",
 				State:     store.StateReady,
-				Secrets:   []string{"/new-agent", "/desktop-secret"},
+				Secrets:   secrets,
 				RestoreSpec: &store.RestoreSpec{
 					BootstrapJSON: tc.bootstrapJSON,
 				},
