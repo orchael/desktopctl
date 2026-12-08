@@ -69,7 +69,14 @@ site.write_text(s)
 p=pathlib.Path('/etc/novnc-auth/config.json');cfg=json.loads(p.read_text());cfg['base_url']=f'https://{name}:8443';p.write_text(json.dumps(cfg))
 PY
 install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
-printf '#!/bin/sh\nnginx -t && systemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/desktopctl-novnc
+cat >/etc/letsencrypt/renewal-hooks/deploy/desktopctl-novnc <<'SH'
+#!/bin/sh
+set -e
+nginx -t
+if systemctl is-active --quiet nginx; then
+    systemctl reload nginx
+fi
+SH
 chmod 755 /etc/letsencrypt/renewal-hooks/deploy/desktopctl-novnc
 nginx -t
 systemctl restart novnc-auth
