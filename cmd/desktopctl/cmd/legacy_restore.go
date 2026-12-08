@@ -116,6 +116,21 @@ func replaceLegacySection(cloud, generated, marker string) (string, error) {
 	return cloud[:start] + replacement + cloud[end:], nil
 }
 
+func legacySavedAgentPath(cloud, desktopID string) (string, error) {
+	if !strings.Contains(cloud, legacyAgentMarker) {
+		return "", nil
+	}
+	start, end, err := legacySection(cloud, legacyAgentMarker)
+	if err != nil {
+		return "", err
+	}
+	matches := legacyAgentPathPattern.FindAllStringSubmatch(cloud[start:end], -1)
+	if len(matches) != 1 {
+		return "", fmt.Errorf("desktop %s has no unambiguous saved agent secret path", desktopID)
+	}
+	return matches[0][1], nil
+}
+
 func legacyRestoreConfig(d *store.Desktop) (pulumi.StackConfig, error) {
 	config := d.RestoreSpec.Config
 	cloud, err := decodedUserData(config["userDataBase64"])
@@ -132,13 +147,9 @@ func legacyRestoreConfig(d *store.Desktop) (pulumi.StackConfig, error) {
 			return nil, err
 		}
 	}
-	agentMatches := legacyAgentPathPattern.FindStringSubmatch(cloud)
-	if strings.Contains(cloud, legacyAgentMarker) && len(agentMatches) != 2 {
-		return nil, fmt.Errorf("desktop %s has no unambiguous saved agent secret path", d.DesktopID)
-	}
-	agentPath := ""
-	if strings.Contains(cloud, legacyAgentMarker) && len(agentMatches) == 2 {
-		agentPath = agentMatches[1]
+	agentPath, err := legacySavedAgentPath(cloud, d.DesktopID)
+	if err != nil {
+		return nil, err
 	}
 	if d.AgentSecretPath != nil {
 		agentPath = *d.AgentSecretPath

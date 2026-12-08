@@ -141,7 +141,7 @@ func runSecretsReload(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Reloading %d secret(s) on %s (%s)...\n", len(d.Secrets), id, d.Hostname)
 
-	agentPath, desktopPaths, replaceAgent := reloadSecretPaths(d, cfg.GitHub.AgentSecret, paths)
+	agentPath, desktopPaths, replaceAgent := explicitReloadSecretPaths(d, cfg.GitHub.AgentSecret, paths)
 	script := buildSecretsReloadScript(agentPath, desktopPaths, region, replaceAgent)
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets reload failed: %w", err)
@@ -445,6 +445,11 @@ func reloadSecretPaths(d *store.Desktop, configuredPath string, paths []string) 
 	agentPath, desktopPaths := runtimeSecretPaths(selectedPath, paths)
 	replaceAgent := configuredPath != "" && agentPath == configuredPath
 	return agentPath, desktopPaths, replaceAgent
+}
+
+func explicitReloadSecretPaths(d *store.Desktop, configuredPath string, paths []string) (string, []string, bool) {
+	agentPath, desktopPaths, _ := reloadSecretPaths(d, configuredPath, paths)
+	return agentPath, desktopPaths, agentPath != ""
 }
 
 func removeSecretReloadPaths(d *store.Desktop, configuredPath string, remainingPaths, removedPaths []string) (string, []string, bool) {

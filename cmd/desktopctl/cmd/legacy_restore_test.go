@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -48,6 +49,34 @@ func TestLegacyRestoreReplacesChangedSecretSections(t *testing.T) {
 	}
 	if result["amiId"] != "ami-original" || d.RestoreSpec.Config["userDataBase64"] != encoded {
 		t.Error("original stack config was mutated")
+	}
+}
+
+func TestVersionTwoSavedAgentSourceWorksWithMinimalConfig(t *testing.T) {
+	boot := &provision.BootstrapConfig{DesktopID: "d-0123abcd", AWSRegion: "us-east-2", AgentSecretPath: "/agent"}
+	cloud, err := provision.RenderCloudInit(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := gzipBase64UserData(cloud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &store.Desktop{
+		DesktopID: boot.DesktopID,
+		Secrets:   []string{"/agent", "/desktop"},
+		RestoreSpec: &store.RestoreSpec{Version: 2, Config: map[string]string{
+			"userDataBase64": encoded,
+		}},
+	}
+	var status bytes.Buffer
+	printDesktopStatusWithAgentSecret(&status, d, boot.AWSRegion, "", "", "")
+	if !strings.Contains(status.String(), "Agent secret : /agent") || !strings.Contains(status.String(), "Secrets      : /desktop") {
+		t.Fatalf("version 2 source not labeled correctly: %s", status.String())
+	}
+	agentPath, desktopPaths, replaceAgent := reloadSecretPaths(d, "", d.Secrets)
+	if agentPath != "/agent" || len(desktopPaths) != 1 || desktopPaths[0] != "/desktop" || replaceAgent {
+		t.Fatalf("version 2 source routed incorrectly: agent=%q desktop=%v replace=%v", agentPath, desktopPaths, replaceAgent)
 	}
 }
 

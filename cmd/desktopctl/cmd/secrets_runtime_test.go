@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/orchael/desktopctl/internal/store"
 )
 
 // Exercise the generated remote script with dummy credentials and commands;
@@ -22,12 +24,18 @@ func TestSecretsReloadRuntime(t *testing.T) {
 		splitHomes    bool
 		inactive      bool
 		separated     bool
+		savedAgent    bool
 		preserveAgent bool
 		shellValue    string
 	}{
 		{name: "rotates-all-surfaces"},
 		{name: "preserves-untracked-agent-surface", preserveAgent: true, aws: `printf '%s' '{"NEW_KEY":"new"}'`},
 		{name: "separates-agent-and-desktop-secrets", separated: true, aws: `if [ "$6" = /test/agents ]; then
+  printf '%s' '{"CODEX_AUTH":{"auth_mode":"chatgpt","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}},"OPENAI_API_KEY":"agent-value","AGENT_ONLY":"agent"}'
+else
+  printf '%s' '{"OPENAI_API_KEY":"desktop-value","DESKTOP_ONLY":"desktop","NEW_KEY":"new"}'
+fi`},
+		{name: "refreshes-saved-agent-with-minimal-config", savedAgent: true, separated: true, aws: `if [ "$6" = /test/agents ]; then
   printf '%s' '{"CODEX_AUTH":{"auth_mode":"chatgpt","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}},"OPENAI_API_KEY":"agent-value","AGENT_ONLY":"agent"}'
 else
   printf '%s' '{"OPENAI_API_KEY":"desktop-value","DESKTOP_ONLY":"desktop","NEW_KEY":"new"}'
@@ -96,7 +104,13 @@ fi`},
 			if tc.preserveAgent {
 				agentPath = ""
 			}
-			c := exec.Command("bash", "-c", buildSecretsReloadScript(agentPath, []string{"/test/second"}, "us-east-2", !tc.preserveAgent))
+			desktopPaths := []string{"/test/second"}
+			replaceAgent := !tc.preserveAgent
+			if tc.savedAgent {
+				d := &store.Desktop{Secrets: []string{agentPath, "/test/second"}, AgentSecretPath: &agentPath}
+				agentPath, desktopPaths, replaceAgent = explicitReloadSecretPaths(d, "", d.Secrets)
+			}
+			c := exec.Command("bash", "-c", buildSecretsReloadScript(agentPath, desktopPaths, "us-east-2", replaceAgent))
 			c.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"))
 			out, err := c.CombinedOutput()
 			if tc.fail {

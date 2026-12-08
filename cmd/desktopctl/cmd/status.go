@@ -237,6 +237,15 @@ func statusAgentSecretPath(d *store.Desktop, configuredPath string) string {
 			return boot.AgentSecretPath
 		}
 	}
+	if d.RestoreSpec != nil && d.RestoreSpec.Version == 2 {
+		cloud, err := decodedUserData(d.RestoreSpec.Config["userDataBase64"])
+		if err == nil {
+			agentPath, err := legacySavedAgentPath(cloud, d.DesktopID)
+			if err == nil && containsString(d.Secrets, agentPath) {
+				return agentPath
+			}
+		}
+	}
 	return configuredPath
 }
 
