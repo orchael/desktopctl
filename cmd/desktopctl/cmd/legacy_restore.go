@@ -140,7 +140,9 @@ func legacyRestoreConfig(d *store.Desktop) (pulumi.StackConfig, error) {
 	if strings.Contains(cloud, legacyAgentMarker) && len(agentMatches) == 2 {
 		agentPath = agentMatches[1]
 	}
-	if agentPath == "" && cfg != nil && containsString(d.Secrets, cfg.GitHub.AgentSecret) {
+	if d.AgentSecretPath != nil {
+		agentPath = *d.AgentSecretPath
+	} else if agentPath == "" && cfg != nil && containsString(d.Secrets, cfg.GitHub.AgentSecret) {
 		agentPath = cfg.GitHub.AgentSecret
 	}
 	if !containsString(d.Secrets, agentPath) {

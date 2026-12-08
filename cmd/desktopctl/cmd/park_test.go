@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -303,6 +304,52 @@ func TestRestoreRegeneratesCurrentSecretPaths(t *testing.T) {
 	}
 	if strings.Contains(string(decoded), "/secrets/agents") {
 		t.Fatal("removed agent secret was restored")
+	}
+}
+
+func TestRestoreAndStatusUsePersistedAgentSourceAfterSwitch(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		for _, agentPath := range []string{"/new-agent", ""} {
+			name := fmt.Sprintf("version-%d-agent-%q", version, agentPath)
+			t.Run(name, func(t *testing.T) {
+				d, _ := parkedFixture()
+				d.Secrets = []string{"/old-agent", "/new-agent"}
+				d.AgentSecretPath = &agentPath
+				boot := &provision.BootstrapConfig{DesktopID: d.DesktopID, AWSRegion: "us-east-1", WorkspaceMode: workspaceModeEFS, WorkspaceName: d.WorkspaceName, EFSAccessPointID: "fsap-1", AgentSecretPath: "/old-agent"}
+				cloud, err := provision.RenderCloudInit(boot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := gzipBase64UserData(cloud)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.RestoreSpec = &store.RestoreSpec{Version: version, Config: map[string]string{"workspaceEFSAccessPointId": "fsap-1", "userDataBase64": encoded}}
+				if version == 1 {
+					raw, err := json.Marshal(boot)
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.RestoreSpec.BootstrapJSON = string(raw)
+				}
+				config, err := restoreStackConfig(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				restored, err := decodedUserData(config["userDataBase64"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(restored, `AGENT_SECRET="/new-agent"`) != (agentPath != "") || strings.Contains(restored, `AGENT_SECRET="/old-agent"`) {
+					t.Fatalf("restore used wrong agent source: %s", restored)
+				}
+				var status bytes.Buffer
+				printDesktopStatusWithAgentSecret(&status, d, "us-east-1", "", "", "")
+				if strings.Contains(status.String(), "Agent secret : /new-agent") != (agentPath != "") {
+					t.Fatalf("status disagrees with restore agent source: %s", status.String())
+				}
+			})
+		}
 	}
 }
 
