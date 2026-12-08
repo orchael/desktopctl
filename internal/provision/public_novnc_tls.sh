@@ -18,12 +18,24 @@ for _ in range(120):
     time.sleep(5)
 else: raise SystemExit('Desktop DNS did not reach this instance')
 PY
-certbot certonly --standalone --preferred-challenges http --http-01-port 80 --non-interactive --agree-tos --email "$email" --cert-name "$domain" -d "$domain" --keep-until-expiring
+# The baked nginx site may still bind port 80 during the first issuance.
+certbot certonly --standalone --preferred-challenges http --http-01-port 80 \
+  --pre-hook 'systemctl stop nginx' --post-hook 'systemctl start nginx' \
+  --non-interactive --agree-tos --email "$email" --cert-name "$domain" -d "$domain" --keep-until-expiring
 python3 - "$domain" <<'PY'
 import json,pathlib,re,sys
 name=sys.argv[1]
 site=pathlib.Path('/etc/nginx/sites-available/novnc')
 s=site.read_text()
+# Move the baked vhost to the ports agreed with the firewall and token service.
+s=re.sub(
+    r"(?m)^([ \t]*listen[ \t]+(?:[^ \t;\r\n]+:)?)(80|443)(?=[ \t;])",
+    lambda m: m[1]+{"80":"8080", "443":"8443"}[m[2]],
+    s,
+)
+if not re.search(r"(?m)^[ \t]*listen[ \t]+(?:[^ \t;\r\n]+:)?8443[ \t]+[^;\n]*\bssl\b",s):
+    raise SystemExit('Missing public noVNC TLS listener on port 8443')
+
 s=re.sub(r"(server_name\s+)[^;]+;",lambda m:m[1]+name+";",s)
 s=re.sub(r'(ssl_certificate\s+)[^;]+;',lambda m:m[1]+f'/etc/letsencrypt/live/{name}/fullchain.pem;',s)
 s=re.sub(r'(ssl_certificate_key\s+)[^;]+;',lambda m:m[1]+f'/etc/letsencrypt/live/{name}/privkey.pem;',s)

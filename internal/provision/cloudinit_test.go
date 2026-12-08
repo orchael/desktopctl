@@ -1498,7 +1498,12 @@ func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
 			site := filepath.Join(dir, "novnc")
 			auth := filepath.Join(dir, "auth.json")
 			initial := `server {
- listen 8443 ssl;
+ listen 80;
+ server_name default;
+}
+server {
+ listen 443 ssl;
+ listen [::]:443 ssl;
  server_name default;
  ssl_certificate /old/fullchain.pem;
  ssl_certificate_key /old/privkey.pem;
@@ -1526,10 +1531,20 @@ func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"server_name d-direct.console.orchael.dev;", "/etc/letsencrypt/live/d-direct.console.orchael.dev/fullchain.pem", "alias /usr/share/novnc/;"} {
+			for _, want := range []string{"listen 8080;", "listen 8443 ssl;", "listen [::]:8443 ssl;", "server_name d-direct.console.orchael.dev;", "/etc/letsencrypt/live/d-direct.console.orchael.dev/fullchain.pem", "alias /usr/share/novnc/;"} {
 				if !strings.Contains(string(out), want) {
 					t.Errorf("configured nginx missing %q", want)
 				}
+			}
+			if strings.Contains(string(out), "listen 443") {
+				t.Fatal("public noVNC retained the baked HTTPS listener")
+			}
+			config, err := os.ReadFile(auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(config), "https://d-direct.console.orchael.dev:8443") {
+				t.Fatal("generation URL does not match the TLS listener")
 			}
 
 		})
