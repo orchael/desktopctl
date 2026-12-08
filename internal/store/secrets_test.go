@@ -50,11 +50,11 @@ func TestInMemorySecretOperationFencesStaleCommit(t *testing.T) {
 	if second.Hostname != "updated independently" {
 		t.Fatal("begin did not return fresh metadata")
 	}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "first", []string{"stale"}, "stale"); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "first", []string{"stale"}, aws.String("stale")); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("stale commit error = %v", err)
 	}
 	paths := []string{"current"}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", paths, "current"); err != nil {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", paths, aws.String("current")); err != nil {
 		t.Fatal(err)
 	}
 	paths[0] = "mutated input"
@@ -73,7 +73,14 @@ func TestInMemorySecretOperationFencesStaleCommit(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, got.UpdatedAt); err != nil {
 		t.Fatalf("invalid updated_at: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", nil, ""); err != nil {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", []string{"current"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Get(ctx, original.DesktopID)
+	if got.AgentSecretPath == nil || *got.AgentSecretPath != "current" {
+		t.Fatal("preserving secret source cleared it")
+	}
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", nil, aws.String("")); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.Get(ctx, original.DesktopID)
@@ -95,14 +102,14 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 		}}, tableName: "fleet"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, "/untracked"); err == nil {
+			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, aws.String("/untracked")); err == nil {
 				t.Fatal("commit accepted untracked agent source")
 			}
 			for _, token := range []string{"", " \t"} {
 				if _, err := s.BeginSecretOperation(ctx, "desktop-1", token); err == nil {
 					t.Fatal("begin accepted blank token")
 				}
-				if err := s.CommitSecretOperation(ctx, "desktop-1", token, nil, ""); err == nil {
+				if err := s.CommitSecretOperation(ctx, "desktop-1", token, nil, nil); err == nil {
 					t.Fatal("commit accepted blank token")
 				}
 			}
@@ -110,7 +117,7 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 			if _, err := s.BeginSecretOperation(ctx, workspaceID, "token"); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("workspace begin: %v", err)
 			}
-			if err := s.CommitSecretOperation(ctx, workspaceID, "token", nil, ""); !errors.Is(err, ErrNotFound) {
+			if err := s.CommitSecretOperation(ctx, workspaceID, "token", nil, nil); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("workspace commit: %v", err)
 			}
 		})
@@ -119,7 +126,7 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 	if _, err := s.BeginSecretOperation(ctx, "missing", "token"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing begin: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, "missing", "token", nil, ""); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, "missing", "token", nil, nil); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("missing commit: %v", err)
 	}
 }
@@ -182,9 +189,24 @@ func TestDynamoCommitSecretOperationTargetsPathsAndAgentSource(t *testing.T) {
 			}
 			return &dynamodb.UpdateItemOutput{}, nil
 		}}}
-		if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", paths, agentPath); err != nil {
+		if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", paths, aws.String(agentPath)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDynamoCommitSecretOperationPreservesAgentSource(t *testing.T) {
+	s := &DynamoStore{tableName: "fleet", client: &mockDynamoClient{updateFn: func(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+		if aws.ToString(in.UpdateExpression) != "SET secrets = :secrets, updated_at = :t" {
+			t.Fatalf("preserve operation changed agent source: %s", aws.ToString(in.UpdateExpression))
+		}
+		if _, ok := in.ExpressionAttributeValues[":agent"]; ok {
+			t.Fatal("preserve operation supplied agent update")
+		}
+		return &dynamodb.UpdateItemOutput{}, nil
+	}}}
+	if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", []string{"/agent"}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -203,7 +225,7 @@ func TestDynamoSecretOperationErrors(t *testing.T) {
 			if _, err := s.BeginSecretOperation(ctx, "desktop-1", "token"); !errors.Is(err, tc.begin) {
 				t.Fatalf("begin error = %v, want %v", err, tc.begin)
 			}
-			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, ""); !errors.Is(err, tc.commit) {
+			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, nil); !errors.Is(err, tc.commit) {
 				t.Fatalf("commit error = %v, want %v", err, tc.commit)
 			}
 		})
@@ -276,10 +298,10 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 			t.Fatalf("stale Update error = %v", err)
 		}
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "A", []string{"late A"}, "late A"); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "A", []string{"late A"}, aws.String("late A")); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("late A commit = %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", []string{"fresh"}, "fresh"); err != nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", []string{"fresh"}, aws.String("fresh")); err != nil {
 		t.Fatal(err)
 	}
 	b.State = StateStopped
@@ -304,7 +326,7 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 	if err := s.Update(ctx, mutated); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("in-place path edit bypassed fence: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", nil, ""); err != nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", nil, aws.String("")); err != nil {
 		t.Fatal(err)
 	}
 	current, _ = s.Get(ctx, d.DesktopID)

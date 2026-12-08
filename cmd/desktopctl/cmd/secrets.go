@@ -146,7 +146,10 @@ func runSecretsReload(cmd *cobra.Command, args []string) error {
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets reload failed: %w", err)
 	}
-	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, agentPath, op)
+	if agentPath != "" {
+		return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, &agentPath, op)
+	}
+	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, nil, op)
 }
 
 func validateSecretsReloadRequirements(paths []string, desktopRegion, requiredSecret, requiredRegion string) error {
@@ -238,7 +241,11 @@ func runSecretsAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("secrets inject failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, agentPath, op); err != nil {
+	var agentUpdate *string
+	if agentPath != "" {
+		agentUpdate = &agentPath
+	}
+	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, agentUpdate, op); err != nil {
 		return err
 	}
 
@@ -349,7 +356,11 @@ func runSecretsRemove(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("secrets remove failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, agentPath, op); err != nil {
+	var agentUpdate *string
+	if replaceAgent || agentPath != "" {
+		agentUpdate = &agentPath
+	}
+	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, agentUpdate, op); err != nil {
 		return err
 	}
 

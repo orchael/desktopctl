@@ -23,7 +23,8 @@ var ErrSecretOperationChanged = errors.New("desktop secret operation changed")
 // Begin fences a stale client that lost its SSH connection and remote lock.
 type SecretStore interface {
 	BeginSecretOperation(ctx context.Context, id, token string) (*Desktop, error)
-	CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath string) error
+	// A nil agentPath preserves the recorded source; a pointer to "" clears it.
+	CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath *string) error
 }
 
 var (
@@ -75,30 +76,36 @@ func (s *DynamoStore) BeginSecretOperation(ctx context.Context, id, token string
 
 // CommitSecretOperation updates the secret paths, active agent source, and timestamp if this
 // operation still owns the fence. The token remains until the next Begin.
-func (s *DynamoStore) CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath string) error {
+func (s *DynamoStore) CommitSecretOperation(ctx context.Context, id, token string, paths []string, agentPath *string) error {
 	if err := validateSecretOperation(id, token); err != nil {
 		return err
 	}
-	if agentPath != "" && !slices.Contains(paths, agentPath) {
-		return fmt.Errorf("agent secret path %q is not tracked", agentPath)
+	if agentPath != nil && *agentPath != "" && !slices.Contains(paths, *agentPath) {
+		return fmt.Errorf("agent secret path %q is not tracked", *agentPath)
 	}
 	values := make([]types.AttributeValue, len(paths))
 	for i, path := range paths {
 		values[i] = &types.AttributeValueMemberS{Value: path}
 	}
+	updateExpression := "SET secrets = :secrets"
+	attributeValues := map[string]types.AttributeValue{
+		":secrets": &types.AttributeValueMemberL{Value: values},
+		":t":       &types.AttributeValueMemberS{Value: now()},
+		":token":   &types.AttributeValueMemberS{Value: token},
+	}
+	if agentPath != nil {
+		updateExpression += ", agent_secret_path = :agent"
+		attributeValues[":agent"] = &types.AttributeValueMemberS{Value: *agentPath}
+	}
+	updateExpression += ", updated_at = :t"
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: aws.String(s.tableName),
 		Key: map[string]types.AttributeValue{
 			"desktop_id": &types.AttributeValueMemberS{Value: id},
 		},
-		UpdateExpression:    aws.String("SET secrets = :secrets, agent_secret_path = :agent, updated_at = :t"),
-		ConditionExpression: aws.String("attribute_exists(desktop_id) AND secret_operation_token = :token"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":secrets": &types.AttributeValueMemberL{Value: values},
-			":agent":   &types.AttributeValueMemberS{Value: agentPath},
-			":t":       &types.AttributeValueMemberS{Value: now()},
-			":token":   &types.AttributeValueMemberS{Value: token},
-		},
+		UpdateExpression:          aws.String(updateExpression),
+		ConditionExpression:       aws.String("attribute_exists(desktop_id) AND secret_operation_token = :token"),
+		ExpressionAttributeValues: attributeValues,
 	})
 	if err != nil {
 		var conditionErr *types.ConditionalCheckFailedException
@@ -122,19 +129,22 @@ func (s *InMemoryStore) BeginSecretOperation(_ context.Context, id, token string
 	return cloneDesktop(d), nil
 }
 
-func (s *InMemoryStore) CommitSecretOperation(_ context.Context, id, token string, paths []string, agentPath string) error {
+func (s *InMemoryStore) CommitSecretOperation(_ context.Context, id, token string, paths []string, agentPath *string) error {
 	if err := validateSecretOperation(id, token); err != nil {
 		return err
 	}
-	if agentPath != "" && !slices.Contains(paths, agentPath) {
-		return fmt.Errorf("agent secret path %q is not tracked", agentPath)
+	if agentPath != nil && *agentPath != "" && !slices.Contains(paths, *agentPath) {
+		return fmt.Errorf("agent secret path %q is not tracked", *agentPath)
 	}
 	d, ok := s.records[id]
 	if !ok || d.SecretOperationToken != token {
 		return ErrSecretOperationChanged
 	}
 	d.Secrets = slices.Clone(paths)
-	d.AgentSecretPath = &agentPath
+	if agentPath != nil {
+		path := *agentPath
+		d.AgentSecretPath = &path
+	}
 	d.UpdatedAt = now()
 	return nil
 }
