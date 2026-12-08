@@ -372,6 +372,12 @@ func (s *DynamoStore) Update(ctx context.Context, d *Desktop) error {
 		if len(d.Secrets) == 0 {
 			secretCondition = "secret_operation_token = :token AND (attribute_not_exists(secrets) OR secrets = :secrets)"
 		}
+		if d.AgentSecretPath == nil {
+			secretCondition += " AND attribute_not_exists(agent_secret_path)"
+		} else {
+			values[":agent"] = &types.AttributeValueMemberS{Value: *d.AgentSecretPath}
+			secretCondition += " AND agent_secret_path = :agent"
+		}
 		condition = "attribute_exists(desktop_id) AND " + secretCondition
 	}
 	condition += " AND " + versionCondition
@@ -387,7 +393,7 @@ func (s *DynamoStore) Update(ctx context.Context, d *Desktop) error {
 		if errors.As(err, &cce) {
 			if len(cce.Item) != 0 {
 				var current Desktop
-				if unmarshalErr := attributevalue.UnmarshalMap(cce.Item, &current); unmarshalErr == nil && current.SecretOperationToken == d.SecretOperationToken && (current.SecretOperationToken == "" || slices.Equal(current.Secrets, d.Secrets)) {
+				if unmarshalErr := attributevalue.UnmarshalMap(cce.Item, &current); unmarshalErr == nil && current.SecretOperationToken == d.SecretOperationToken && (current.SecretOperationToken == "" || (slices.Equal(current.Secrets, d.Secrets) && sameStringPointer(current.AgentSecretPath, d.AgentSecretPath))) {
 					return ErrStateConflict
 				}
 				return ErrSecretOperationChanged

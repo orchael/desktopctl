@@ -66,12 +66,12 @@ func lockDesktopSecrets(ctx context.Context, s store.Store, d *store.Desktop, re
 	return fresh, op, token, nil
 }
 
-func commitDesktopSecrets(ctx context.Context, s store.Store, id, token string, paths []string, op *secretOperation) error {
+func commitDesktopSecrets(ctx context.Context, s store.Store, id, token string, paths []string, agentPath *string, op *secretOperation) error {
 	ss, ok := s.(store.SecretStore)
 	if !ok {
 		return fmt.Errorf("fleet store does not support coordinated secrets")
 	}
-	if err := ss.CommitSecretOperation(ctx, id, token, paths); err != nil {
+	if err := ss.CommitSecretOperation(ctx, id, token, paths, agentPath); err != nil {
 		return fmt.Errorf("commit fleet secret snapshot; run secrets reload %s to reconcile: %w", id, err)
 	}
 	if err := op.Commit(); err != nil {

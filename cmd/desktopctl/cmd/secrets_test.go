@@ -115,6 +115,45 @@ func TestRuntimeSecretPathsSeparatesTrackedAgentSecret(t *testing.T) {
 	}
 }
 
+func TestSecretReloadRequestsPreserveTrackedAgentSource(t *testing.T) {
+	agent := "/agent"
+	d := &store.Desktop{Secrets: []string{agent, "/desktop"}, AgentSecretPath: &agent}
+	for _, tc := range []struct {
+		name, configured, wantAgent string
+		remaining, removed          []string
+		wantDesktop                 []string
+		wantReplace                 bool
+	}{
+		{name: "reload with minimal config", remaining: d.Secrets, wantAgent: agent, wantDesktop: []string{"/desktop"}},
+		{name: "add with minimal config", remaining: []string{agent, "/desktop", "/added"}, wantAgent: agent, wantDesktop: []string{"/desktop", "/added"}},
+		{name: "remove desktop secret with minimal config", remaining: []string{agent}, removed: []string{"/desktop"}, wantAgent: agent},
+		{name: "remove agent secret with minimal config", remaining: []string{"/desktop"}, removed: []string{agent}, wantDesktop: []string{"/desktop"}, wantReplace: true},
+		{name: "switch configured agent", configured: "/new-agent", remaining: []string{agent, "/new-agent", "/desktop"}, wantAgent: "/new-agent", wantDesktop: []string{agent, "/desktop"}, wantReplace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var selected string
+			var desktop []string
+			var replace bool
+			if tc.removed == nil {
+				selected, desktop, replace = reloadSecretPaths(d, tc.configured, tc.remaining)
+			} else {
+				selected, desktop, replace = removeSecretReloadPaths(d, tc.configured, tc.remaining, tc.removed)
+			}
+			var request struct {
+				AgentPath    string   `json:"agent_path"`
+				Paths        []string `json:"paths"`
+				ReplaceAgent bool     `json:"replace_agent"`
+			}
+			if err := json.Unmarshal(secretScriptRequest(t, buildSecretsReloadScript(selected, desktop, "us-east-1", replace)), &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.AgentPath != tc.wantAgent || !reflect.DeepEqual(request.Paths, append([]string{}, tc.wantDesktop...)) || request.ReplaceAgent != tc.wantReplace {
+				t.Fatalf("wrong rotation request: %+v", request)
+			}
+		})
+	}
+}
+
 func TestDesktopSecretPathsTracksAgentAndPreservesOverrideOrder(t *testing.T) {
 	for _, tc := range []struct {
 		agent        string

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"github.com/orchael/desktopctl/internal/config"
 	"github.com/orchael/desktopctl/internal/store"
 )
+
+func secretPathPtr(path string) *string { return &path }
 
 func localSecretOperation(t *testing.T, home string) (*secretOperation, error) {
 	t.Helper()
@@ -224,13 +227,13 @@ func TestDesktopSecretsFreshSnapshotAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovery.Close()
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, token, []string{"/stale"}); err == nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, token, []string{"/stale"}, nil); err == nil {
 		t.Fatal("late disconnected client committed")
 	}
 	if err := recovery.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, newToken, []string{"/new", "/added"}, recovery); err != nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, newToken, []string{"/new", "/added"}, secretPathPtr("/new"), recovery); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, d.DesktopID)
@@ -241,7 +244,7 @@ func TestDesktopSecretsFreshSnapshotAndRecovery(t *testing.T) {
 
 type failingSecretCommitStore struct{ *store.InMemoryStore }
 
-func (s failingSecretCommitStore) CommitSecretOperation(context.Context, string, string, []string) error {
+func (s failingSecretCommitStore) CommitSecretOperation(context.Context, string, string, []string, *string) error {
 	return errors.New("injected metadata failure")
 }
 
@@ -261,7 +264,7 @@ func TestDesktopSecretsFailedCommitRequiresReload(t *testing.T) {
 	if err := op.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, []string{"/new"}, op); err == nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, []string{"/new"}, secretPathPtr("/new"), op); err == nil {
 		t.Fatal("ignored failed commit")
 	}
 	op.Close()
@@ -300,8 +303,47 @@ func TestDesktopSecretsSSHProtocol(t *testing.T) {
 	if err := op.Run("true"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, nil, op); err != nil {
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, nil, nil, op); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDesktopSecretsPreservedAgentSourceAppearsInMinimalStatus(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewInMemoryStore()
+	agentPath := "/new-agent"
+	d := &store.Desktop{
+		DesktopID:       "d-preserve",
+		Hostname:        "desktop",
+		Secrets:         []string{"/old-agent", agentPath},
+		AgentSecretPath: &agentPath,
+		RestoreSpec:     &store.RestoreSpec{BootstrapJSON: `{"AgentSecretPath":"/old-agent"}`},
+	}
+	if err := s.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	open := func(context.Context, *store.Desktop) (*secretOperation, error) {
+		return localSecretOperation(t, t.TempDir())
+	}
+	_, op, token, err := lockDesktopSecrets(ctx, s, d, true, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer op.Close()
+	if err := op.Run("true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitDesktopSecrets(ctx, s, d.DesktopID, token, d.Secrets, nil, op); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.Get(ctx, d.DesktopID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printDesktopStatusWithAgentSecret(&out, updated, "us-east-1", "", "", "")
+	if !strings.Contains(out.String(), "Agent secret : "+agentPath) {
+		t.Fatalf("preserved agent source disappeared from minimal status: %s", out.String())
 	}
 }
 

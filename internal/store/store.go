@@ -79,6 +79,7 @@ type Desktop struct {
 	FailureMsg              string         `dynamodbav:"failure_message,omitempty" json:"failure_message,omitempty"`
 	Repos                   []string       `dynamodbav:"repos,omitempty"           json:"repos,omitempty"`
 	Secrets                 []string       `dynamodbav:"secrets,omitempty"         json:"secrets,omitempty"`
+	AgentSecretPath         *string        `dynamodbav:"agent_secret_path,omitempty" json:"-"`
 	TailscaleNet            string         `dynamodbav:"tailscale_network,omitempty" json:"tailscale_network,omitempty"`
 	StepCAServer            string         `dynamodbav:"step_ca_server,omitempty"  json:"step_ca_server,omitempty"`
 	AVDNames                []string       `dynamodbav:"avd_names,omitempty"       json:"avd_names,omitempty"`
@@ -189,6 +190,10 @@ func cloneDesktop(d *Desktop) *Desktop {
 	cp := *d
 	cp.Repos = slices.Clone(d.Repos)
 	cp.Secrets = slices.Clone(d.Secrets)
+	if d.AgentSecretPath != nil {
+		agentPath := *d.AgentSecretPath
+		cp.AgentSecretPath = &agentPath
+	}
 	cp.AVDNames = slices.Clone(d.AVDNames)
 	if d.RestoreSpec != nil {
 		spec := *d.RestoreSpec
@@ -238,7 +243,7 @@ func (s *InMemoryStore) Update(ctx context.Context, d *Desktop) error {
 		return ErrNotFound
 	}
 	if current.SecretOperationToken != d.SecretOperationToken ||
-		(current.SecretOperationToken != "" && !slices.Equal(current.Secrets, d.Secrets)) {
+		(current.SecretOperationToken != "" && (!slices.Equal(current.Secrets, d.Secrets) || !sameStringPointer(current.AgentSecretPath, d.AgentSecretPath))) {
 		return ErrSecretOperationChanged
 	}
 	if current.StateVersion != d.StateVersion {
@@ -248,6 +253,13 @@ func (s *InMemoryStore) Update(ctx context.Context, d *Desktop) error {
 	d.UpdatedAt = now()
 	s.records[d.DesktopID] = cloneDesktop(d)
 	return nil
+}
+
+func sameStringPointer(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // RecordParkFailure changes state only while the caller still owns the park.

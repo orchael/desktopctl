@@ -50,11 +50,11 @@ func TestInMemorySecretOperationFencesStaleCommit(t *testing.T) {
 	if second.Hostname != "updated independently" {
 		t.Fatal("begin did not return fresh metadata")
 	}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "first", []string{"stale"}); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "first", []string{"stale"}, aws.String("stale")); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("stale commit error = %v", err)
 	}
 	paths := []string{"current"}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", paths); err != nil {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", paths, aws.String("current")); err != nil {
 		t.Fatal(err)
 	}
 	paths[0] = "mutated input"
@@ -62,18 +62,33 @@ func TestInMemorySecretOperationFencesStaleCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.Secrets, []string{"current"}) || got.Hostname != second.Hostname || got.State != second.State || got.CreatedAt != second.CreatedAt || got.SecretOperationToken != "second" {
+	if !reflect.DeepEqual(got.Secrets, []string{"current"}) || got.AgentSecretPath == nil || *got.AgentSecretPath != "current" || got.Hostname != second.Hostname || got.State != second.State || got.CreatedAt != second.CreatedAt || got.SecretOperationToken != "second" {
 		t.Fatalf("commit changed unrelated metadata or aliased input: %+v", got)
+	}
+	*got.AgentSecretPath = "mutated snapshot"
+	stored, _ = s.Get(ctx, original.DesktopID)
+	if *stored.AgentSecretPath != "current" {
+		t.Fatal("agent source pointer aliases stored record")
 	}
 	if _, err := time.Parse(time.RFC3339, got.UpdatedAt); err != nil {
 		t.Fatalf("invalid updated_at: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", nil); err != nil {
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", []string{"current"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Get(ctx, original.DesktopID)
+	if got.AgentSecretPath == nil || *got.AgentSecretPath != "current" {
+		t.Fatal("preserving secret source cleared it")
+	}
+	if err := s.CommitSecretOperation(ctx, original.DesktopID, "second", nil, aws.String("")); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.Get(ctx, original.DesktopID)
 	if len(got.Secrets) != 0 {
 		t.Fatalf("empty commit retained paths: %v", got.Secrets)
+	}
+	if got.AgentSecretPath == nil || *got.AgentSecretPath != "" {
+		t.Fatalf("empty commit retained agent source: %+v", got.AgentSecretPath)
 	}
 }
 
@@ -87,11 +102,14 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 		}}, tableName: "fleet"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, aws.String("/untracked")); err == nil {
+				t.Fatal("commit accepted untracked agent source")
+			}
 			for _, token := range []string{"", " \t"} {
 				if _, err := s.BeginSecretOperation(ctx, "desktop-1", token); err == nil {
 					t.Fatal("begin accepted blank token")
 				}
-				if err := s.CommitSecretOperation(ctx, "desktop-1", token, nil); err == nil {
+				if err := s.CommitSecretOperation(ctx, "desktop-1", token, nil, nil); err == nil {
 					t.Fatal("commit accepted blank token")
 				}
 			}
@@ -99,7 +117,7 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 			if _, err := s.BeginSecretOperation(ctx, workspaceID, "token"); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("workspace begin: %v", err)
 			}
-			if err := s.CommitSecretOperation(ctx, workspaceID, "token", nil); !errors.Is(err, ErrNotFound) {
+			if err := s.CommitSecretOperation(ctx, workspaceID, "token", nil, nil); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("workspace commit: %v", err)
 			}
 		})
@@ -108,7 +126,7 @@ func TestSecretOperationRejectsInvalidTargetsAndTokens(t *testing.T) {
 	if _, err := s.BeginSecretOperation(ctx, "missing", "token"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing begin: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, "missing", "token", nil); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, "missing", "token", nil, nil); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("missing commit: %v", err)
 	}
 }
@@ -138,17 +156,24 @@ func TestDynamoBeginSecretOperationReturnsAtomicSnapshot(t *testing.T) {
 	}
 }
 
-func TestDynamoCommitSecretOperationTargetsOnlyPathsAndTimestamp(t *testing.T) {
+func TestDynamoCommitSecretOperationTargetsPathsAndAgentSource(t *testing.T) {
 	for _, paths := range [][]string{{"one", "two"}, nil} {
+		agentPath := ""
+		if len(paths) > 0 {
+			agentPath = paths[0]
+		}
 		s := &DynamoStore{tableName: "fleet", client: &mockDynamoClient{updateFn: func(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
 			if aws.ToString(in.TableName) != "fleet" || in.Key["desktop_id"].(*types.AttributeValueMemberS).Value != "desktop-1" {
 				t.Fatalf("wrong update target: %+v", in)
 			}
-			if aws.ToString(in.UpdateExpression) != "SET secrets = :secrets, updated_at = :t" || aws.ToString(in.ConditionExpression) != "attribute_exists(desktop_id) AND secret_operation_token = :token" {
+			if aws.ToString(in.UpdateExpression) != "SET secrets = :secrets, agent_secret_path = :agent, updated_at = :t" || aws.ToString(in.ConditionExpression) != "attribute_exists(desktop_id) AND secret_operation_token = :token" {
 				t.Fatalf("commit must fence and preserve other fields: %+v", in)
 			}
-			if len(in.ExpressionAttributeValues) != 3 || in.ExpressionAttributeValues[":token"].(*types.AttributeValueMemberS).Value != "token" {
+			if len(in.ExpressionAttributeValues) != 4 || in.ExpressionAttributeValues[":token"].(*types.AttributeValueMemberS).Value != "token" {
 				t.Fatalf("unexpected commit values: %+v", in.ExpressionAttributeValues)
+			}
+			if in.ExpressionAttributeValues[":agent"].(*types.AttributeValueMemberS).Value != agentPath {
+				t.Fatalf("agent source not persisted: %+v", in.ExpressionAttributeValues)
 			}
 			list, ok := in.ExpressionAttributeValues[":secrets"].(*types.AttributeValueMemberL)
 			if !ok || len(list.Value) != len(paths) {
@@ -164,9 +189,24 @@ func TestDynamoCommitSecretOperationTargetsOnlyPathsAndTimestamp(t *testing.T) {
 			}
 			return &dynamodb.UpdateItemOutput{}, nil
 		}}}
-		if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", paths); err != nil {
+		if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", paths, aws.String(agentPath)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDynamoCommitSecretOperationPreservesAgentSource(t *testing.T) {
+	s := &DynamoStore{tableName: "fleet", client: &mockDynamoClient{updateFn: func(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+		if aws.ToString(in.UpdateExpression) != "SET secrets = :secrets, updated_at = :t" {
+			t.Fatalf("preserve operation changed agent source: %s", aws.ToString(in.UpdateExpression))
+		}
+		if _, ok := in.ExpressionAttributeValues[":agent"]; ok {
+			t.Fatal("preserve operation supplied agent update")
+		}
+		return &dynamodb.UpdateItemOutput{}, nil
+	}}}
+	if err := s.CommitSecretOperation(context.Background(), "desktop-1", "token", []string{"/agent"}, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -185,7 +225,7 @@ func TestDynamoSecretOperationErrors(t *testing.T) {
 			if _, err := s.BeginSecretOperation(ctx, "desktop-1", "token"); !errors.Is(err, tc.begin) {
 				t.Fatalf("begin error = %v, want %v", err, tc.begin)
 			}
-			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil); !errors.Is(err, tc.commit) {
+			if err := s.CommitSecretOperation(ctx, "desktop-1", "token", nil, nil); !errors.Is(err, tc.commit) {
 				t.Fatalf("commit error = %v, want %v", err, tc.commit)
 			}
 		})
@@ -199,28 +239,40 @@ func TestDynamoSecretOperationErrors(t *testing.T) {
 }
 
 func TestDesktopSecretOperationTokenStorageAndLegacy(t *testing.T) {
-	d := &Desktop{DesktopID: "desktop-1", SecretOperationToken: "private-fence"}
+	agent := "/agents"
+	d := &Desktop{DesktopID: "desktop-1", SecretOperationToken: "private-fence", AgentSecretPath: &agent}
 	b, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "private-fence") || strings.Contains(string(b), "secret_operation_token") {
-		t.Fatal("operation token exposed in JSON")
+	if strings.Contains(string(b), "private-fence") || strings.Contains(string(b), "secret_operation_token") || strings.Contains(string(b), agent) {
+		t.Fatal("private secret metadata exposed in JSON")
 	}
 	attrs := marshaledDesktop(t, d)
 	if attrs["secret_operation_token"].(*types.AttributeValueMemberS).Value != d.SecretOperationToken {
 		t.Fatal("token not persisted")
 	}
+	if attrs["agent_secret_path"].(*types.AttributeValueMemberS).Value != agent {
+		t.Fatal("agent source not persisted")
+	}
+	empty := ""
+	emptyAttrs := marshaledDesktop(t, &Desktop{DesktopID: "no-agent", AgentSecretPath: &empty})
+	if emptyAttrs["agent_secret_path"].(*types.AttributeValueMemberS).Value != "" {
+		t.Fatal("explicitly empty agent source not persisted")
+	}
 	legacy := marshaledDesktop(t, &Desktop{DesktopID: "legacy"})
 	if _, ok := legacy["secret_operation_token"]; ok {
 		t.Fatal("empty token should be absent on legacy records")
+	}
+	if _, ok := legacy["agent_secret_path"]; ok {
+		t.Fatal("agent source should be absent on legacy records")
 	}
 	var restored Desktop
 	if err := attributevalue.UnmarshalMap(legacy, &restored); err != nil {
 		t.Fatal(err)
 	}
-	if restored.SecretOperationToken != "" {
-		t.Fatal("legacy token should be empty")
+	if restored.SecretOperationToken != "" || restored.AgentSecretPath != nil {
+		t.Fatal("legacy secret metadata should be absent")
 	}
 }
 
@@ -246,10 +298,10 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 			t.Fatalf("stale Update error = %v", err)
 		}
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "A", []string{"late A"}); !errors.Is(err, ErrSecretOperationChanged) {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "A", []string{"late A"}, aws.String("late A")); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("late A commit = %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", []string{"fresh"}); err != nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", []string{"fresh"}, aws.String("fresh")); err != nil {
 		t.Fatal(err)
 	}
 	b.State = StateStopped
@@ -260,6 +312,11 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 	if current.SecretOperationToken != "B" || !reflect.DeepEqual(current.Secrets, []string{"fresh"}) {
 		t.Fatalf("stale Update corrupted current metadata: %+v", current)
 	}
+	current.AgentSecretPath = nil
+	if err := s.Update(ctx, current); !errors.Is(err, ErrSecretOperationChanged) {
+		t.Fatalf("agent source edit bypassed fence: %v", err)
+	}
+	current, _ = s.Get(ctx, d.DesktopID)
 	current.State = StateStopped
 	if err := s.Update(ctx, current); err != nil {
 		t.Fatalf("fresh unrelated Update: %v", err)
@@ -269,7 +326,7 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 	if err := s.Update(ctx, mutated); !errors.Is(err, ErrSecretOperationChanged) {
 		t.Fatalf("in-place path edit bypassed fence: %v", err)
 	}
-	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", nil); err != nil {
+	if err := s.CommitSecretOperation(ctx, d.DesktopID, "B", nil, aws.String("")); err != nil {
 		t.Fatal(err)
 	}
 	current, _ = s.Get(ctx, d.DesktopID)
@@ -280,13 +337,16 @@ func TestInMemoryUpdateCannotRestoreSecretFenceOrPaths(t *testing.T) {
 }
 
 func TestDynamoUpdatePreservesSecretFenceAndPaths(t *testing.T) {
+	agent := "one"
 	for _, tc := range []struct {
 		name, token, condition string
 		paths                  []string
+		agent                  *string
 	}{
-		{"legacy", "", "attribute_exists(desktop_id) AND attribute_not_exists(secret_operation_token) AND (attribute_not_exists(state_version) OR state_version = :version)", []string{"legacy change"}},
-		{"fenced", "B", "attribute_exists(desktop_id) AND secret_operation_token = :token AND secrets = :secrets AND (attribute_not_exists(state_version) OR state_version = :version)", []string{"one", "two"}},
-		{"fenced empty", "B", "attribute_exists(desktop_id) AND secret_operation_token = :token AND (attribute_not_exists(secrets) OR secrets = :secrets) AND (attribute_not_exists(state_version) OR state_version = :version)", nil},
+		{"legacy", "", "attribute_exists(desktop_id) AND attribute_not_exists(secret_operation_token) AND (attribute_not_exists(state_version) OR state_version = :version)", []string{"legacy change"}, nil},
+		{"fenced legacy", "B", "attribute_exists(desktop_id) AND secret_operation_token = :token AND secrets = :secrets AND attribute_not_exists(agent_secret_path) AND (attribute_not_exists(state_version) OR state_version = :version)", []string{"one", "two"}, nil},
+		{"fenced", "B", "attribute_exists(desktop_id) AND secret_operation_token = :token AND secrets = :secrets AND agent_secret_path = :agent AND (attribute_not_exists(state_version) OR state_version = :version)", []string{"one", "two"}, &agent},
+		{"fenced empty", "B", "attribute_exists(desktop_id) AND secret_operation_token = :token AND (attribute_not_exists(secrets) OR secrets = :secrets) AND attribute_not_exists(agent_secret_path) AND (attribute_not_exists(state_version) OR state_version = :version)", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &DynamoStore{client: &mockDynamoClient{putFn: func(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
@@ -301,6 +361,9 @@ func TestDynamoUpdatePreservesSecretFenceAndPaths(t *testing.T) {
 					if in.ExpressionAttributeValues[":token"].(*types.AttributeValueMemberS).Value != tc.token {
 						t.Fatal("wrong fence")
 					}
+					if tc.agent != nil && in.ExpressionAttributeValues[":agent"].(*types.AttributeValueMemberS).Value != *tc.agent {
+						t.Fatal("wrong agent source condition")
+					}
 					list, ok := in.ExpressionAttributeValues[":secrets"].(*types.AttributeValueMemberL)
 					if !ok || len(list.Value) != len(tc.paths) {
 						t.Fatal("wrong paths condition")
@@ -313,7 +376,7 @@ func TestDynamoUpdatePreservesSecretFenceAndPaths(t *testing.T) {
 				}
 				return &dynamodb.PutItemOutput{}, nil
 			}}}
-			if err := s.Update(context.Background(), &Desktop{DesktopID: "desktop-1", SecretOperationToken: tc.token, Secrets: tc.paths}); err != nil {
+			if err := s.Update(context.Background(), &Desktop{DesktopID: "desktop-1", SecretOperationToken: tc.token, Secrets: tc.paths, AgentSecretPath: tc.agent}); err != nil {
 				t.Fatal(err)
 			}
 		})

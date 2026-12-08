@@ -283,6 +283,86 @@ func TestPrintDesktopStatus_doesNotShowUntrackedConfiguredAgentSecret(t *testing
 	}
 }
 
+func TestPrintDesktopStatus_usesSavedAgentSecretWithMinimalConfig(t *testing.T) {
+	const agentARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:/desktopctl/dev/acme/agents-Ab1234"
+	d := &store.Desktop{
+		DesktopID: "d-1",
+		State:     store.StateReady,
+		Secrets:   []string{agentARN},
+		RestoreSpec: &store.RestoreSpec{
+			BootstrapJSON: `{"AgentSecretPath":"` + agentARN + `"}`,
+		},
+	}
+
+	var buf bytes.Buffer
+	printDesktopStatusWithAgentSecret(&buf, d, "us-east-1", "", "", "")
+	if !strings.Contains(buf.String(), "Agent secret : "+agentARN) {
+		t.Fatalf("saved agent secret not labeled correctly: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), "Secrets      : "+agentARN) {
+		t.Fatalf("agent secret shown as desktop-wide: %s", buf.String())
+	}
+}
+
+func TestPrintDesktopStatus_usesCurrentAgentSecretAfterUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		bootstrapJSON string
+	}{
+		{name: "added after creation", bootstrapJSON: `{}`},
+		{name: "replaced after creation", bootstrapJSON: `{"AgentSecretPath":"/old-agent"}`},
+		{name: "switched with old path retained", bootstrapJSON: `{"AgentSecretPath":"/old-agent"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secrets := []string{"/new-agent", "/desktop-secret"}
+			if tc.name == "switched with old path retained" {
+				secrets = append(secrets, "/old-agent")
+			}
+			d := &store.Desktop{
+				DesktopID: "d-1",
+				State:     store.StateReady,
+				Secrets:   secrets,
+				RestoreSpec: &store.RestoreSpec{
+					BootstrapJSON: tc.bootstrapJSON,
+				},
+			}
+
+			var buf bytes.Buffer
+			printDesktopStatusWithAgentSecret(&buf, d, "us-east-1", "", "", "/new-agent")
+			out := buf.String()
+			if !strings.Contains(out, "Agent secret : /new-agent") {
+				t.Fatalf("current agent secret not labeled correctly: %s", out)
+			}
+			if !strings.Contains(out, "Secrets      : /desktop-secret") {
+				t.Fatalf("desktop secret not labeled correctly: %s", out)
+			}
+		})
+	}
+}
+
+func TestPrintDesktopStatus_usesPersistedAgentSecretWithMinimalConfigAfterSwitch(t *testing.T) {
+	agentPath := "/new-agent"
+	d := &store.Desktop{
+		DesktopID:       "d-1",
+		State:           store.StateReady,
+		Secrets:         []string{"/old-agent", agentPath},
+		AgentSecretPath: &agentPath,
+		RestoreSpec: &store.RestoreSpec{
+			BootstrapJSON: `{"AgentSecretPath":"/old-agent"}`,
+		},
+	}
+
+	var buf bytes.Buffer
+	printDesktopStatusWithAgentSecret(&buf, d, "us-east-1", "", "", "")
+	out := buf.String()
+	if !strings.Contains(out, "Agent secret : "+agentPath) {
+		t.Fatalf("persisted agent source not labeled correctly: %s", out)
+	}
+	if !strings.Contains(out, "Secrets      : /old-agent") {
+		t.Fatalf("old agent source not shown as desktop secret: %s", out)
+	}
+}
+
 func TestPrintDesktopStatus_reposAndSecretsAbsentWhenEmpty(t *testing.T) {
 	d := &store.Desktop{DesktopID: "d-1", State: store.StateReady}
 

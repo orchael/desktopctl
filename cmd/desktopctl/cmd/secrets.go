@@ -141,12 +141,15 @@ func runSecretsReload(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Reloading %d secret(s) on %s (%s)...\n", len(d.Secrets), id, d.Hostname)
 
-	agentPath, desktopPaths := runtimeSecretPaths(cfg.GitHub.AgentSecret, paths)
-	script := buildSecretsReloadScript(agentPath, desktopPaths, region, agentPath != "")
+	agentPath, desktopPaths, replaceAgent := explicitReloadSecretPaths(d, cfg.GitHub.AgentSecret, paths)
+	script := buildSecretsReloadScript(agentPath, desktopPaths, region, replaceAgent)
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets reload failed: %w", err)
 	}
-	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, op)
+	if replaceAgent {
+		return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, &agentPath, op)
+	}
+	return commitDesktopSecrets(ctx, s, d.DesktopID, token, paths, nil, op)
 }
 
 func validateSecretsReloadRequirements(paths []string, desktopRegion, requiredSecret, requiredRegion string) error {
@@ -232,13 +235,17 @@ func runSecretsAdd(cmd *cobra.Command, args []string) error {
 	// Inject all configured secrets because the remote script rewrites the
 	// desktop env files atomically instead of appending to them.
 	fmt.Printf("Reloading %d configured secret(s) on %s (%s), including %d new...\n", len(reloadPaths), id, d.Hostname, len(toAdd))
-	agentPath, desktopPaths := runtimeSecretPaths(cfg.GitHub.AgentSecret, reloadPaths)
-	script := buildSecretsReloadScript(agentPath, desktopPaths, region, agentPath != "")
+	agentPath, desktopPaths, replaceAgent := reloadSecretPaths(d, cfg.GitHub.AgentSecret, reloadPaths)
+	script := buildSecretsReloadScript(agentPath, desktopPaths, region, replaceAgent)
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets inject failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, op); err != nil {
+	var agentUpdate *string
+	if replaceAgent {
+		agentUpdate = &agentPath
+	}
+	if err := commitDesktopSecrets(ctx, s, id, token, reloadPaths, agentUpdate, op); err != nil {
 		return err
 	}
 
@@ -330,7 +337,7 @@ func runSecretsRemove(cmd *cobra.Command, args []string) error {
 	}
 
 	var script string
-	replaceAgent := cfg.GitHub.AgentSecret != "" && containsString(toRemove, cfg.GitHub.AgentSecret)
+	agentPath, desktopPaths, replaceAgent := removeSecretReloadPaths(d, cfg.GitHub.AgentSecret, remainingPaths, toRemove)
 	if len(remainingPaths) == 0 {
 		fmt.Printf("Clearing desktop secret files on %s (%s); removing %d secret(s)...\n", id, d.Hostname, len(toRemove))
 		script = buildSecretsClearScript(replaceAgent)
@@ -340,14 +347,17 @@ func runSecretsRemove(cmd *cobra.Command, args []string) error {
 			region = cfg.AWS.Region
 		}
 		fmt.Printf("Reloading %d remaining secret(s) on %s (%s); removing %d...\n", len(remainingPaths), id, d.Hostname, len(toRemove))
-		agentPath, desktopPaths := runtimeSecretPaths(cfg.GitHub.AgentSecret, remainingPaths)
-		script = buildSecretsRemoveReloadScript(agentPath, desktopPaths, region, replaceAgent || agentPath != "")
+		script = buildSecretsRemoveReloadScript(agentPath, desktopPaths, region, replaceAgent)
 	}
 	if err := op.Run(script); err != nil {
 		return fmt.Errorf("secrets remove failed: %w", err)
 	}
 
-	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, op); err != nil {
+	var agentUpdate *string
+	if replaceAgent {
+		agentUpdate = &agentPath
+	}
+	if err := commitDesktopSecrets(ctx, s, id, token, remainingPaths, agentUpdate, op); err != nil {
 		return err
 	}
 
@@ -423,6 +433,32 @@ func runtimeSecretPaths(agentPath string, paths []string) (string, []string) {
 		desktopPaths = append(desktopPaths, path)
 	}
 	return trackedAgentPath, desktopPaths
+}
+
+// A minimal config leaves the remote agent credentials intact. Keep their
+// tracked source out of desktop-wide environment secrets during that reload.
+func reloadSecretPaths(d *store.Desktop, configuredPath string, paths []string) (string, []string, bool) {
+	selectedPath := configuredPath
+	if selectedPath == "" || !containsString(paths, selectedPath) {
+		selectedPath = statusAgentSecretPath(d, "")
+	}
+	agentPath, desktopPaths := runtimeSecretPaths(selectedPath, paths)
+	replaceAgent := configuredPath != "" && agentPath == configuredPath
+	return agentPath, desktopPaths, replaceAgent
+}
+
+func explicitReloadSecretPaths(d *store.Desktop, configuredPath string, paths []string) (string, []string, bool) {
+	agentPath, desktopPaths, _ := reloadSecretPaths(d, configuredPath, paths)
+	return agentPath, desktopPaths, agentPath != ""
+}
+
+func removeSecretReloadPaths(d *store.Desktop, configuredPath string, remainingPaths, removedPaths []string) (string, []string, bool) {
+	agentPath, desktopPaths, replaceAgent := reloadSecretPaths(d, configuredPath, remainingPaths)
+	activePath := statusAgentSecretPath(d, "")
+	if activePath != "" && containsString(removedPaths, activePath) || configuredPath != "" && containsString(removedPaths, configuredPath) {
+		replaceAgent = true
+	}
+	return agentPath, desktopPaths, replaceAgent
 }
 
 func runtimeDesktopSecretPaths(agentPath string, paths []string) []string {

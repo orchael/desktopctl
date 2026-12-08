@@ -660,7 +660,9 @@ func renderRestoreStackConfig(d *store.Desktop, bridgeOverride *string, retryNon
 		boot.BridgeEnrollmentSecretPath = *bridgeOverride
 	}
 	agentPath := boot.AgentSecretPath
-	if agentPath == "" && cfg != nil && containsString(d.Secrets, cfg.GitHub.AgentSecret) {
+	if d.AgentSecretPath != nil {
+		agentPath = *d.AgentSecretPath
+	} else if agentPath == "" && cfg != nil && containsString(d.Secrets, cfg.GitHub.AgentSecret) {
 		agentPath = cfg.GitHub.AgentSecret
 	}
 	if !containsString(d.Secrets, agentPath) {
