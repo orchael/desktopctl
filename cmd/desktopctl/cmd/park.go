@@ -604,6 +604,15 @@ func validateRestoreSpec(d *store.Desktop, spec *store.RestoreSpec, w *store.Wor
 	if spec.Version == 1 && spec.BootstrapJSON == "" {
 		return fmt.Errorf("desktop %s lacks saved bootstrap settings; cannot safely restore changed secret paths", d.DesktopID)
 	}
+	if spec.Version == 1 {
+		var boot struct{ PublicNoVNCHTTP01Handoff bool }
+		if err := json.Unmarshal([]byte(spec.BootstrapJSON), &boot); err != nil {
+			return fmt.Errorf("decode restore bootstrap settings: %w", err)
+		}
+		if boot.PublicNoVNCHTTP01Handoff {
+			return fmt.Errorf("desktop %s uses a public noVNC HTTP-01 handoff; park and unpark require automatic issuance", d.DesktopID)
+		}
+	}
 	for _, key := range []string{"amiId", "volumeSize", "userDataBase64", "instanceType", "subnetId", "securityGroupId", "instanceProfile"} {
 		if spec.Config[key] == "" {
 			return fmt.Errorf("desktop %s restore spec lacks %s", d.DesktopID, key)

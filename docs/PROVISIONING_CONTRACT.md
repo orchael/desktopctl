@@ -56,7 +56,7 @@ Existing callers publish the managed A record after EC2 launch and let cloud-ini
 4. Recheck the instance and IP, then run `/usr/local/bin/desktopctl-setup-public-tls issue HOST PROBE production` on that instance. Always invoke `cleanup HOST PROBE`, including after a failure. The guest also expires the probe.
 5. Verify HTTPS on the public hostname and port 8443 with certificate and hostname validation, then finish readiness checks.
 
-Roll out the corresponding Desktops worker and its TCP 80 and 8443 egress rules together. Use baked image packages without forcing `--bootstrap-packages`.
+Roll out the corresponding Desktops worker and its TCP 80 and 8443 egress rules together. Use baked image packages without forcing `--bootstrap-packages`. Handoff-enabled desktops cannot be parked or unparked through the CLI because restore has no worker to complete issuance.
 
 ## Crew execution workspace host command
 

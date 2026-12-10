@@ -214,6 +214,11 @@ func TestRestoreSpecRequiresRecordedWorkspaceAndLaunchInputs(t *testing.T) {
 	if err := validateRestoreSpec(d, spec, w); err != nil {
 		t.Fatal(err)
 	}
+	spec.BootstrapJSON = `{"PublicNoVNCHTTP01Handoff":true}`
+	if err := validateRestoreSpec(d, spec, w); err == nil || !strings.Contains(err.Error(), "HTTP-01 handoff") {
+		t.Fatalf("handoff restore should be rejected before parking: %v", err)
+	}
+	spec.BootstrapJSON = `{}`
 	legacy := &store.RestoreSpec{Version: 2, Config: spec.Config}
 	if err := validateRestoreSpec(d, legacy, w); err != nil {
 		t.Fatalf("migrated restore specification was rejected: %v", err)
