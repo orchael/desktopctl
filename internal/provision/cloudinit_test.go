@@ -1499,6 +1499,39 @@ func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
 	}
 }
 
+func TestRenderCloudInitInstallsFullPublicNoVNCScript(t *testing.T) {
+	cfg := &BootstrapConfig{
+		DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev",
+		NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true,
+	}
+	rendered, err := RenderCloudInit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatal(err)
+	}
+	const opener = "cat >/usr/local/bin/desktopctl-setup-public-tls <<'"
+	for _, entry := range doc.RunCmd {
+		command, ok := entry.(string)
+		if !ok || !strings.HasPrefix(command, opener) {
+			continue
+		}
+		firstLine, contents, _ := strings.Cut(command, "\n")
+		delimiter := strings.TrimSuffix(strings.TrimPrefix(firstLine, opener), "'")
+		// The shell ends the outer heredoc at the first line matching its delimiter.
+		installed, _, found := strings.Cut(contents, "\n"+delimiter+"\n")
+		if !found || strings.TrimRight(installed, "\n") != strings.TrimRight(publicNoVNCTLSScript, "\n") {
+			t.Fatal("cloud-init installed an incomplete public noVNC script")
+		}
+		return
+	}
+	t.Fatal("public noVNC script installation missing from runcmd")
+}
+
 func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
 	for _, location := range []string{
 		`location /novnc/ { auth_request /_auth/verify; proxy_pass http://127.0.0.1:6080/; }`,

@@ -728,9 +728,9 @@ runcmd:
 
 {{- if .PublicNoVNC}}
   - |
-    cat >/usr/local/bin/desktopctl-setup-public-tls <<'SH'
+    cat >/usr/local/bin/desktopctl-setup-public-tls <<'DESKTOPCTL_PUBLIC_TLS'
 {{ indent 4 .PublicNoVNCTLSScript }}
-    SH
+    DESKTOPCTL_PUBLIC_TLS
     chmod 0755 /usr/local/bin/desktopctl-setup-public-tls
     /usr/local/bin/desktopctl-setup-public-tls prepare '{{ .Hostname }}' '{{ .CertbotEmail }}'
   - "systemctl enable --now novnc-desktop"
