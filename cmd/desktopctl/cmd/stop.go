@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 
 	"github.com/orchael/desktopctl/internal/awsx"
+	"github.com/orchael/desktopctl/internal/desktop"
 	"github.com/orchael/desktopctl/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -58,7 +59,6 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("AWS config: %w", err)
 	}
-
 	d, token, err := claimLifecycleOwner(ctx, s, d, store.StateStopping)
 	if err != nil {
 		return err
@@ -73,12 +73,13 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
+	hibernate := desktop.ShouldHibernate(d)
 	if status.State == "stopping" {
 		if err := ec2.NewInstanceStoppedWaiter(ec2.NewFromConfig(awsCfg)).Wait(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{d.InstanceID}}, 10*time.Minute); err != nil {
 			return fmt.Errorf("wait for interrupted stop: %w", err)
 		}
-	} else if status.State == "running" && d.NestedVirt {
-		fmt.Printf("Stopping instance %s (nested virtualization enabled; hibernation not supported) ...\n", d.InstanceID)
+	} else if status.State == "running" && !hibernate {
+		fmt.Printf("Stopping instance %s (hibernation not configured) ...\n", d.InstanceID)
 		if err := awsx.HaltInstance(ctx, awsCfg, d.InstanceID); err != nil {
 			return err
 		}
@@ -93,10 +94,10 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err := completeLifecycle(ctx, s, id, token, store.StateStopping, store.StateStopped, "", store.StopReasonUserRequest); err != nil {
 		return err
 	}
-	if d.NestedVirt {
-		fmt.Printf("Desktop %s stopped.\n", id)
-	} else {
+	if hibernate {
 		fmt.Printf("Desktop %s hibernated.\n", id)
+	} else {
+		fmt.Printf("Desktop %s stopped.\n", id)
 	}
 	return nil
 }

@@ -996,11 +996,11 @@ Exit the session with `exit` or Ctrl+D. The CLI's `ssh` and `agent` commands use
 ### 14. Stop and start
 
 ```bash
-desktopctl stop d-a1b2c3d4    # hibernates: RAM + disk preserved
+desktopctl stop d-a1b2c3d4    # hibernates when configured; otherwise power-stops
 desktopctl start d-a1b2c3d4
 ```
 
-`stop` hibernates the instance — the kernel writes RAM to the encrypted root EBS volume, then the instance stops. `start` resumes it; running processes continue from where they left off. Resume typically takes 30–60 seconds.
+For a standard on-demand desktop configured for hibernation, `stop` writes RAM to the encrypted root EBS volume. `start` resumes its running processes, typically in 30–60 seconds. Spot and nested-virtualization desktops are not configured for hibernation: `stop` powers them off, retaining EBS files but losing RAM and running processes. Starting one of these desktops performs a fresh boot and requires Spot capacity when applicable.
 
 For an EFS-backed desktop that will be idle longer, preview with
 `desktopctl park <id> --dry-run`, then run `desktopctl park <id>` and later
