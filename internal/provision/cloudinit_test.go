@@ -1603,7 +1603,7 @@ server {
 
 func TestPublicNoVNCShellHandoff(t *testing.T) {
 	dir := t.TempDir()
-	for _, sub := range []string{"bin", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d", "etc/novnc-auth", "var/lib", "run/lock"} {
+	for _, sub := range []string{"bin", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d", "etc/novnc-auth", "etc/letsencrypt/renewal", "var/lib", "run/lock"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -1619,7 +1619,7 @@ func TestPublicNoVNCShellHandoff(t *testing.T) {
 	for _, name := range []string{"nginx", "ufw", "systemctl", "systemd-run"} {
 		write("bin/"+name, "#!/bin/sh\nexit 0\n")
 	}
-	write("bin/certbot", "#!/bin/sh\ntest \"$1 $2\" = 'certonly --webroot' || exit 2\nprintf '%s\\n' invoked >>\"$TEST_CERTBOT_LOG\"\ntest \"$TEST_FAIL_CERTBOT\" != yes\n")
+	write("bin/certbot", "#!/bin/sh\ntest \"$1 $2\" = 'certonly --webroot' || exit 2\nprintf '%s\\n' \"$*\" >>\"$TEST_CERTBOT_LOG\"\ntest \"$TEST_FAIL_CERTBOT\" != yes\n")
 	script := strings.NewReplacer("/etc/", dir+"/etc/", "/var/", dir+"/var/", "/run/lock/", dir+"/run/lock/").Replace(publicNoVNCTLSScript)
 	write("bootstrap", script)
 	log := filepath.Join(dir, "certbot")
@@ -1659,6 +1659,16 @@ func TestPublicNoVNCShellHandoff(t *testing.T) {
 	run(true, "", "issue", domain, probe)
 	if _, err := os.Readlink(enabled); err != nil {
 		t.Fatal(err)
+	}
+	out, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(out), "--server https://acme-v02.api.letsencrypt.org/directory") || !strings.Contains(string(out), "--keep-until-expiring") {
+		t.Fatalf("expected production issuance to reuse an existing production certificate: %v", err)
+	}
+	write("etc/letsencrypt/renewal/"+domain+".conf", "server = https://acme-staging-v02.api.letsencrypt.org/directory\n")
+	run(true, "", "issue", domain, probe)
+	out, err = os.ReadFile(log)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "--force-renewal") {
+		t.Fatalf("expected production issuance to replace the staging lineage: %v", err)
 	}
 	run(true, "", "cleanup", domain, probe)
 	missing(file)

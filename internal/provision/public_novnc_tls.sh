@@ -94,14 +94,20 @@ case "$action" in
     *) exit 2 ;;
 esac
 
-server=()
+renewal=(--keep-until-expiring)
 case "${4:-production}" in
-    staging) server+=(--test-cert) ;;
-    production) ;;
+    staging) server=(--test-cert) ;;
+    production)
+        server=(--server https://acme-v02.api.letsencrypt.org/directory)
+        if [[ -f "/etc/letsencrypt/renewal/$domain.conf" ]] &&
+            awk -F ' *= *' '$1 == "server" && $2 ~ /^https:\/\/acme-staging[^/]*[.]letsencrypt[.]org\// {found=1} END {exit !found}' "/etc/letsencrypt/renewal/$domain.conf"; then
+            renewal=(--force-renewal)
+        fi
+        ;;
     *) exit 2 ;;
 esac
 certbot certonly --webroot -w "$webroot" "${server[@]}" \
-  --non-interactive --agree-tos --email "${settings[1]}" --cert-name "$domain" -d "$domain" --keep-until-expiring
+  --non-interactive --agree-tos --email "${settings[1]}" --cert-name "$domain" -d "$domain" "${renewal[@]}"
 python3 - "$domain" <<'PY'
 import json,pathlib,re,sys
 name=sys.argv[1]
