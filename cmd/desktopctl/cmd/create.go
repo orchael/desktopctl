@@ -154,6 +154,9 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
+	if cfg.Desktop.PublicNoVNCHTTP01Handoff && (!cfg.Desktop.PublicNoVNC || !createDeferReadiness && !createPreview) {
+		return errors.New("public noVNC HTTP-01 handoff requires public noVNC and --defer-readiness")
+	}
 	executionLaunch := createBootstrapProfile == executionBootstrapProfile && !createPreview
 	if !executionLaunch {
 		if createExecutionPlan != "" {
@@ -788,6 +791,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		NoVNCHTTPPort:              provision.DefaultNoVNCHTTPPort,
 		NoVNCHTTPSPort:             provision.DefaultNoVNCHTTPSPort,
 		PublicNoVNC:                cfg.Desktop.PublicNoVNC,
+		PublicNoVNCHTTP01Handoff:   cfg.Desktop.PublicNoVNCHTTP01Handoff,
 		CertbotEmail:               "admin@orchael.ai",
 		GitHubSecretPath:           gitHubSecret,
 		PublicGitHubSources:        publicGitHubSources,

@@ -9,7 +9,7 @@ challenges="$webroot/.well-known/acme-challenge"
 config=/var/lib/desktopctl-public-novnc
 site=/etc/nginx/sites-enabled/novnc
 
-if [[ "$action" == prepare ]]; then
+if [[ "$action" == prepare || "$action" == automatic ]]; then
     install -d -m 755 "$challenges"
     # The baked site has its own certificate and, on older AMIs, an HTTP redirect.
     # Enable it again only after installing the managed certificate.
@@ -37,18 +37,34 @@ NGINX
     ufw allow 8443/tcp
     printf '%s\n%s\n' "$domain" "${3:?certificate email required}" >"$config.tmp"
     mv "$config.tmp" "$config"
-    exit
+    if [[ "$action" == prepare ]]; then exit; fi
+
+    # Existing callers publish DNS while cloud-init is running.
+    token=$(curl -fsS --max-time 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
+    public_ip=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4)
+    timeout 600 python3 - "$domain" "$public_ip" <<'PYDNS'
+import socket,sys,time
+name,expected=sys.argv[1:]
+while True:
+    try:
+        if socket.gethostbyname_ex(name)[2] == [expected]:
+            break
+    except OSError:
+        pass
+    time.sleep(5)
+PYDNS
 fi
 
-probe="${3:?probe identifier required}"
-[[ "$probe" =~ ^[0-9a-f]{64}$ ]] || exit 2
-file="$challenges/desktopctl-$probe"
-if [[ "$action" == cleanup ]]; then
-    rm -f "$file"
-    exit
+if [[ "$action" != automatic ]]; then
+    probe="${3:?probe identifier required}"
+    [[ "$probe" =~ ^[0-9a-f]{64}$ ]] || exit 2
+    file="$challenges/desktopctl-$probe"
+    if [[ "$action" == cleanup ]]; then
+        rm -f "$file"
+        exit
+    fi
 fi
 
-# The marker is published only after nginx is accepting challenge requests.
 mapfile -t settings <"$config"
 [[ "$domain" == "${settings[0]}" ]] || exit 2
 case "$action" in
@@ -60,10 +76,10 @@ case "$action" in
         chmod 644 "$file"
         exit
         ;;
-    issue)
+    automatic|issue)
         exec 9>/run/lock/desktopctl-public-novnc
         flock -w 120 9
-        test -f "$file"
+        if [[ "$action" == issue ]]; then test -f "$file"; fi
         ;;
     *) exit 2 ;;
 esac
