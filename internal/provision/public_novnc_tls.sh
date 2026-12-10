@@ -84,7 +84,13 @@ case "$action" in
         exit
         ;;
     automatic) ;;
-    issue) test -f "$file" ;;
+    issue)
+        test -f "$file"
+        created=$(stat -c %Y -- "$file")
+        now=$(date +%s)
+        # The file's root-controlled timestamp survives loss of the transient timer.
+        (( created <= now && now - created < 1200 ))
+        ;;
     *) exit 2 ;;
 esac
 
