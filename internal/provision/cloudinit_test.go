@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orchael/desktopctl/internal/config"
 	"gopkg.in/yaml.v3"
@@ -1645,6 +1646,14 @@ func TestPublicNoVNCShellHandoff(t *testing.T) {
 	run(false, "", "probe", "different.example.com", probe, body)
 	missing(log)
 	run(true, "", "probe", domain, probe, body)
+	file := filepath.Join(dir, "var/www/desktopctl-acme/.well-known/acme-challenge/desktopctl-"+probe)
+	expired := time.Now().Add(-21 * time.Minute)
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(false, "", "issue", domain, probe)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
 	run(false, "yes", "issue", domain, probe)
 	missing(enabled)
 	run(true, "", "issue", domain, probe)
@@ -1652,6 +1661,6 @@ func TestPublicNoVNCShellHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(true, "", "cleanup", domain, probe)
-	missing(filepath.Join(dir, "var/www/desktopctl-acme/.well-known/acme-challenge/desktopctl-"+probe))
+	missing(file)
 	run(false, "", "issue", domain, probe)
 }
