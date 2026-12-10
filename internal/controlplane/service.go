@@ -241,10 +241,10 @@ func (s *Service) StopDesktop(ctx context.Context, organizationID, id string) (*
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.lifecycleTimeout)
 	defer cancel()
-	if d.NestedVirt {
-		err = awsx.HaltInstance(callCtx, s.awsCfg, d.InstanceID)
-	} else {
+	if desktop.ShouldHibernate(d) {
 		err = awsx.StopInstance(callCtx, s.awsCfg, d.InstanceID)
+	} else {
+		err = awsx.HaltInstance(callCtx, s.awsCfg, d.InstanceID)
 	}
 	if err != nil {
 		_ = s.store.RecordFailure(ctx, id, "stop", err.Error())

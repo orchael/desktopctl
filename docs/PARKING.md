@@ -1,9 +1,10 @@
 # Parking an EFS desktop
 
 Parking is for an EFS-backed desktop that will be idle long enough to justify
-deleting its EC2 instance and root gp3 EBS volume. `stop` hibernates the
-instance and retains the volume, RAM image, home directory, and installed
-packages. `park` retains only the named EFS `/workspace` and a logical fleet
+deleting its EC2 instance and root gp3 EBS volume. `stop` retains the volume,
+home directory, and installed packages; it also retains RAM state when the
+desktop is configured for hibernation. Spot and nested-virtualization desktops
+power-stop and lose RAM state. `park` retains only the named EFS `/workspace` and a logical fleet
 record. Restoring takes a new-instance boot and readiness check rather than a
 hibernation resume. The EC2 instance ID changes; the desktop ID and name stay
 the same. EFS storage remains billable while parked.
