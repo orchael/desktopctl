@@ -1483,7 +1483,7 @@ func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"desktopctl-setup-public-tls", "ufw allow 8443/tcp", "ufw allow 80/tcp", "--standalone", "--preferred-challenges http"} {
+	for _, want := range []string{"desktopctl-setup-public-tls", "ufw allow 8443/tcp", "ufw allow 80/tcp", "desktopctl-setup-public-tls prepare 'd-123.console.orchael.dev'", "listen 80 default_server", "--webroot", "renewal-hooks/deploy"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("direct noVNC bootstrap missing %q", want)
 		}

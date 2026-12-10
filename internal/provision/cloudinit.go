@@ -732,7 +732,7 @@ runcmd:
 {{ indent 4 .PublicNoVNCTLSScript }}
     SH
     chmod 0755 /usr/local/bin/desktopctl-setup-public-tls
-    /usr/local/bin/desktopctl-setup-public-tls '{{ .Hostname }}' '{{ .CertbotEmail }}'
+    /usr/local/bin/desktopctl-setup-public-tls prepare '{{ .Hostname }}' '{{ .CertbotEmail }}'
   - "systemctl enable --now novnc-desktop"
 {{- else if .NoDNS}}
   # SaaS desktops have no public DNS or inbound desktop ports. Bridge enrollment
