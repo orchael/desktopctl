@@ -55,6 +55,13 @@ while True:
 PYDNS
 fi
 
+case "$action" in
+    cleanup|automatic|issue)
+        exec 9>/run/lock/desktopctl-public-novnc
+        flock -w 120 9
+        ;;
+esac
+
 if [[ "$action" != automatic ]]; then
     probe="${3:?probe identifier required}"
     [[ "$probe" =~ ^[0-9a-f]{64}$ ]] || exit 2
@@ -71,16 +78,13 @@ case "$action" in
     probe)
         body="${4:?probe body required}"
         [[ "$body" =~ ^[0-9a-f]{64}$ ]] || exit 2
-        systemd-run --quiet --on-active=20m /usr/bin/rm -f "$file"
+        systemd-run --quiet --on-active=20m "$0" cleanup "$domain" "$probe"
         printf '%s' "$body" >"$file"
         chmod 644 "$file"
         exit
         ;;
-    automatic|issue)
-        exec 9>/run/lock/desktopctl-public-novnc
-        flock -w 120 9
-        if [[ "$action" == issue ]]; then test -f "$file"; fi
-        ;;
+    automatic) ;;
+    issue) test -f "$file" ;;
     *) exit 2 ;;
 esac
 
