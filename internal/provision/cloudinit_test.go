@@ -1472,7 +1472,7 @@ func TestRenderCloudInit_rejectsUnsafeDesktopProfile(t *testing.T) {
 }
 
 func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
-	cfg := &BootstrapConfig{DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev", NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true}
+	cfg := &BootstrapConfig{DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev", NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true}
 	out, err := RenderCloudInit(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1482,10 +1482,15 @@ func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
 			t.Errorf("direct noVNC bootstrap missing %q", want)
 		}
 	}
-	for _, obsolete := range []string{"--standalone", "$public_ip", "systemctl stop nginx"} {
+	for _, obsolete := range []string{"--standalone", "systemctl stop nginx"} {
 		if strings.Contains(publicNoVNCTLSScript, obsolete) {
 			t.Errorf("public noVNC script contains obsolete bootstrap step %q", obsolete)
 		}
+	}
+	cfg.PublicNoVNCHTTP01Handoff = false
+	out, err = RenderCloudInit(cfg)
+	if err != nil || !strings.Contains(out, "desktopctl-setup-public-tls automatic 'd-123.console.orchael.dev'") {
+		t.Fatal("existing public noVNC callers must retain automatic issuance")
 	}
 	cfg.Hostname = "bad; reboot"
 	if _, err := RenderCloudInit(cfg); err == nil {
@@ -1496,7 +1501,7 @@ func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
 func TestRenderCloudInitInstallsFullPublicNoVNCScript(t *testing.T) {
 	cfg := &BootstrapConfig{
 		DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev",
-		NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true,
+		NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true,
 	}
 	rendered, err := RenderCloudInit(cfg)
 	if err != nil {
@@ -1587,4 +1592,60 @@ server {
 
 		})
 	}
+}
+
+func TestPublicNoVNCShellHandoff(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"bin", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d", "etc/novnc-auth", "var/lib", "run/lock"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("etc/nginx/sites-available/novnc", "server {\n listen 443 ssl;\n server_name old;\n location / { auth_request /_auth/verify; }\n}\n")
+	write("etc/novnc-auth/config.json", "{}")
+	for _, name := range []string{"nginx", "ufw", "systemctl", "systemd-run"} {
+		write("bin/"+name, "#!/bin/sh\nexit 0\n")
+	}
+	write("bin/certbot", "#!/bin/sh\ntest \"$1 $2\" = 'certonly --webroot' || exit 2\nprintf '%s\\n' invoked >>\"$TEST_CERTBOT_LOG\"\ntest \"$TEST_FAIL_CERTBOT\" != yes\n")
+	script := strings.NewReplacer("/etc/", dir+"/etc/", "/var/", dir+"/var/", "/run/lock/", dir+"/run/lock/").Replace(publicNoVNCTLSScript)
+	write("bootstrap", script)
+	log := filepath.Join(dir, "certbot")
+	run := func(want bool, fail string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(dir, "bootstrap")}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "TEST_CERTBOT_LOG="+log, "TEST_FAIL_CERTBOT="+fail)
+		output, err := cmd.CombinedOutput()
+		if (err == nil) != want {
+			t.Fatalf("%s: %v: %s", args[0], err, output)
+		}
+	}
+	missing := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent, stat error: %v", path, err)
+		}
+	}
+	domain := "desktop.example.com"
+	probe, body := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	enabled := filepath.Join(dir, "etc/nginx/sites-enabled/novnc")
+	run(true, "", "prepare", domain, "operator@example.com")
+	run(false, "", "issue", domain, probe)
+	run(false, "", "probe", "different.example.com", probe, body)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
+	run(false, "yes", "issue", domain, probe)
+	missing(enabled)
+	run(true, "", "issue", domain, probe)
+	if _, err := os.Readlink(enabled); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "", "cleanup", domain, probe)
+	missing(filepath.Join(dir, "var/www/desktopctl-acme/.well-known/acme-challenge/desktopctl-"+probe))
+	run(false, "", "issue", domain, probe)
 }

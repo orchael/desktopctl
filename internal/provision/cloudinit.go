@@ -30,6 +30,7 @@ const (
 // BootstrapConfig holds the parameters for rendering the cloud-init user-data.
 type BootstrapConfig struct {
 	PublicNoVNC                bool
+	PublicNoVNCHTTP01Handoff   bool
 	DesktopID                  string
 	Hostname                   string // FQDN used for certbot cert and novnc-desktop cert path
 	GitHubOwner                string
@@ -730,7 +731,7 @@ runcmd:
 {{ indent 4 .PublicNoVNCTLSScript }}
     DESKTOPCTL_PUBLIC_TLS
     chmod 0755 /usr/local/bin/desktopctl-setup-public-tls
-    /usr/local/bin/desktopctl-setup-public-tls prepare '{{ .Hostname }}' '{{ .CertbotEmail }}'
+    /usr/local/bin/desktopctl-setup-public-tls {{ if .PublicNoVNCHTTP01Handoff }}prepare{{ else }}automatic{{ end }} '{{ .Hostname }}' '{{ .CertbotEmail }}'
   - "systemctl enable --now novnc-desktop"
 {{- else if .NoDNS}}
   # SaaS desktops have no public DNS or inbound desktop ports. Bridge enrollment
