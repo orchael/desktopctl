@@ -206,9 +206,10 @@ type AVDConfig struct {
 }
 
 type DesktopConfig struct {
-	PublicNoVNC    bool   `yaml:"public_novnc,omitempty"`
-	PublicHostname string `yaml:"public_hostname,omitempty"`
-	DefaultProfile string `yaml:"default_profile"`
+	PublicNoVNCHTTP01Handoff bool   `yaml:"public_novnc_http01_handoff,omitempty"`
+	PublicNoVNC              bool   `yaml:"public_novnc,omitempty"`
+	PublicHostname           string `yaml:"public_hostname,omitempty"`
+	DefaultProfile           string `yaml:"default_profile"`
 	// Profile is an optional owner/repository[:path] setup profile applied at creation.
 	Profile string `yaml:"profile,omitempty"`
 	// ProfileSecret holds environment variables for the configured profile.

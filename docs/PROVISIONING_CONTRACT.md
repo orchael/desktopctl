@@ -46,9 +46,17 @@ The Desktops worker calls `bootstrap`, `init-foundation --saas`, then `create` w
 
 ## Direct public SaaS noVNC
 
-The SaaS foundation stays closed by default. Set `desktop.public_novnc: true` and `desktop.public_hostname` to the centrally managed DNS name to enable direct browser access. Pulumi manages TCP 8443 for token-authenticated noVNC and TCP 80 for ACME HTTP-01 validation; cloud-init installs matching UFW rules, obtains the desktop certificate, configures the native `/novnc/` path and access-token base URL, and enables certificate renewal on the desktop. Browser and WebSocket traffic go straight to that hostname, without a console proxy.
+The SaaS foundation stays closed by default. Set `desktop.public_novnc: true` and `desktop.public_hostname` to the centrally managed DNS name to enable direct browser access. Pulumi allows inbound TCP 80 for HTTP-01 and TCP 8443 for authenticated browser and WebSocket traffic. nginx serves only challenge files on port 80 and keeps the webroot available for renewals. A successful renewal reloads nginx.
 
-An orchestrator using this mode must call `create --defer-readiness`, publish the desktop A record after EC2 launch, and then verify cloud-init and desktop health before marking its job READY. This avoids waiting for a certificate while withholding the DNS record needed to issue it. The default CLI readiness behavior is unchanged. Use baked image packages without forcing `--bootstrap-packages` to avoid replacing the image's Docker CE packages with distribution packages.
+Existing callers publish the managed A record after EC2 launch and let cloud-init wait for DNS and obtain the certificate automatically. The Desktops worker explicitly opts into `desktop.public_novnc_http01_handoff: true` and calls `create --defer-readiness`. This mode prepares the listener during cloud-init and requires the following sequence before reporting READY:
+
+1. Record the intended instance ID and public IPv4 and publish the managed A record.
+2. On that exact instance, run `/usr/local/bin/desktopctl-setup-public-tls probe HOST PROBE BODY` once the preparation marker `/var/lib/desktopctl-public-novnc` exists. Use independent random 64-character lowercase hex strings for `PROBE` and `BODY`.
+3. Confirm that public DNS resolves to the instance and GET `/.well-known/acme-challenge/desktopctl-PROBE` from outside the guest on port 80. Require status 200 and the exact body, with normal DNS and no redirect or destination override.
+4. Recheck the instance and IP, then run `/usr/local/bin/desktopctl-setup-public-tls issue HOST PROBE production` on that instance. Always invoke `cleanup HOST PROBE`, including after a failure. The guest also expires the probe.
+5. Verify HTTPS on the public hostname and port 8443 with certificate and hostname validation, then finish readiness checks.
+
+Roll out the corresponding Desktops worker and its TCP 80 and 8443 egress rules together. Use baked image packages without forcing `--bootstrap-packages`. Handoff-enabled desktops cannot be parked or unparked through the CLI because restore has no worker to complete issuance.
 
 ## Crew execution workspace host command
 
