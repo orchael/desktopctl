@@ -35,23 +35,6 @@ func claimLifecycleOwner(ctx context.Context, s store.Store, observed *store.Des
 	return d, token, nil
 }
 
-func claimStopLifecycleOwner(ctx context.Context, s store.Store, observed *store.Desktop, now time.Time, instanceState func() (string, error)) (*store.Desktop, string, error) {
-	if observed.State == store.StateStopping {
-		// A completed EC2 stop can be recovered immediately after an explicit
-		// retry. Other states retain the guard against racing the first waiter.
-		state, err := instanceState()
-		if err != nil {
-			return nil, "", err
-		}
-		if state != "stopped" {
-			if err := requireStaleLifecycle(observed, "stop", 30*time.Minute, now); err != nil {
-				return nil, "", err
-			}
-		}
-	}
-	return claimLifecycleOwner(ctx, s, observed, store.StateStopping)
-}
-
 func recordLifecycleFailure(ctx context.Context, s store.Store, id, token, phase, message string) error {
 	recorder, ok := s.(interface {
 		RecordLifecycleFailure(context.Context, string, string, string, string) error

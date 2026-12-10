@@ -43,7 +43,11 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 		}
 		return err
 	}
-	if !(d.State == store.StateStopping && stopRetry) && !(d.State == store.StateFailed && d.FailurePhase == "stop" && stopRetry) && d.State != store.StateReady && d.State != store.StateUnhealthy {
+	if d.State == store.StateStopping && stopRetry {
+		if err := requireStaleLifecycle(d, "stop", 30*time.Minute, time.Now()); err != nil {
+			return err
+		}
+	} else if !(d.State == store.StateFailed && d.FailurePhase == "stop" && stopRetry) && d.State != store.StateReady && d.State != store.StateUnhealthy {
 		return fmt.Errorf("desktop %q is %s; stop requires a running desktop", id, d.State)
 	}
 
@@ -55,13 +59,7 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("AWS config: %w", err)
 	}
-	d, token, err := claimStopLifecycleOwner(ctx, s, d, time.Now(), func() (string, error) {
-		status, err := awsx.InstanceStatus(ctx, awsCfg, d.InstanceID)
-		if err != nil {
-			return "", err
-		}
-		return status.State, nil
-	})
+	d, token, err := claimLifecycleOwner(ctx, s, d, store.StateStopping)
 	if err != nil {
 		return err
 	}
