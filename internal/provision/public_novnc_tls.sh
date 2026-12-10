@@ -76,20 +76,6 @@ case "${4:-production}" in
 esac
 certbot certonly --webroot -w "$webroot" "${server[@]}" \
   --non-interactive --agree-tos --email "${settings[1]}" --cert-name "$domain" -d "$domain" --keep-until-expiring
-python3 - "$domain" "$public_ip" <<'PY'
-import socket,sys,time
-name,expected=sys.argv[1:]
-for _ in range(120):
-    try:
-        if expected in socket.gethostbyname_ex(name)[2]: break
-    except OSError: pass
-    time.sleep(5)
-else: raise SystemExit('Desktop DNS did not reach this instance')
-PY
-# The baked nginx site may still bind port 80 during the first issuance.
-certbot certonly --standalone --preferred-challenges http --http-01-port 80 \
-  --pre-hook 'systemctl stop nginx' --post-hook 'systemctl start nginx' \
-  --non-interactive --agree-tos --email "$email" --cert-name "$domain" -d "$domain" --keep-until-expiring
 python3 - "$domain" <<'PY'
 import json,pathlib,re,sys
 name=sys.argv[1]
