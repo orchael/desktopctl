@@ -1482,6 +1482,11 @@ func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
 			t.Errorf("direct noVNC bootstrap missing %q", want)
 		}
 	}
+	for _, obsolete := range []string{"--standalone", "$public_ip", "systemctl stop nginx"} {
+		if strings.Contains(publicNoVNCTLSScript, obsolete) {
+			t.Errorf("public noVNC script contains obsolete bootstrap step %q", obsolete)
+		}
+	}
 	cfg.Hostname = "bad; reboot"
 	if _, err := RenderCloudInit(cfg); err == nil {
 		t.Fatal("unsafe direct hostname accepted")
