@@ -54,6 +54,61 @@ func TestInterruptedLifecycleRetryRequiresAge(t *testing.T) {
 	}
 }
 
+func TestStopRetryClaimsOnlyWhenEC2StopCompletedOrOperationStale(t *testing.T) {
+	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
+	statusFailure := errors.New("EC2 status unavailable")
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration
+		state     string
+		statusErr error
+		wantClaim bool
+	}{
+		{name: "recent stopped", age: 5 * time.Minute, state: "stopped", wantClaim: true},
+		{name: "recent running", age: 5 * time.Minute, state: "running"},
+		{name: "recent stopping", age: 5 * time.Minute, state: "stopping"},
+		{name: "stale running", age: 31 * time.Minute, state: "running", wantClaim: true},
+		{name: "stale stopping", age: 31 * time.Minute, state: "stopping", wantClaim: true},
+		{name: "status query failure", age: 31 * time.Minute, statusErr: statusFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := store.NewInMemoryStore()
+			original := &store.Desktop{DesktopID: "d-0123abcd", State: store.StateStopping}
+			if err := s.Create(ctx, original); err != nil {
+				t.Fatal(err)
+			}
+			observed, err := s.Get(ctx, original.DesktopID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observed.UpdatedAt = now.Add(-tc.age).Format(time.RFC3339)
+			claimed, token, err := claimStopLifecycleOwner(ctx, s, observed, now, func() (string, error) {
+				return tc.state, tc.statusErr
+			})
+			if tc.wantClaim {
+				if err != nil || claimed == nil || token == "" {
+					t.Fatalf("expected ownership claim, got desktop=%v token=%q err=%v", claimed, token, err)
+				}
+				return
+			}
+			if err == nil || claimed != nil || token != "" {
+				t.Fatalf("unexpected ownership claim: desktop=%v token=%q err=%v", claimed, token, err)
+			}
+			if tc.statusErr != nil && !errors.Is(err, tc.statusErr) {
+				t.Fatalf("status error = %v, want %v", err, tc.statusErr)
+			}
+			current, err := s.Get(ctx, original.DesktopID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current.LifecycleOperationToken != "" || current.StateVersion != observed.StateVersion {
+				t.Fatalf("rejected retry changed ownership: %+v", current)
+			}
+		})
+	}
+}
+
 func TestLifecycleRetryClaimsFenceOverlappingWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		state store.LifecycleState

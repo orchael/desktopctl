@@ -55,22 +55,13 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("AWS config: %w", err)
 	}
-	if d.State == store.StateStopping {
-		// A completed EC2 stop can be recovered immediately when the operator
-		// explicitly retries after confirming the previous process exited.
-		// Otherwise retain the stale-operation guard against racing its waiter.
+	d, token, err := claimStopLifecycleOwner(ctx, s, d, time.Now(), func() (string, error) {
 		status, err := awsx.InstanceStatus(ctx, awsCfg, d.InstanceID)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if status.State != "stopped" {
-			if err := requireStaleLifecycle(d, "stop", 30*time.Minute, time.Now()); err != nil {
-				return err
-			}
-		}
-	}
-
-	d, token, err := claimLifecycleOwner(ctx, s, d, store.StateStopping)
+		return status.State, nil
+	})
 	if err != nil {
 		return err
 	}
