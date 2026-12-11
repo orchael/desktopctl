@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orchael/desktopctl/internal/config"
 	"gopkg.in/yaml.v3"
@@ -1472,20 +1473,63 @@ func TestRenderCloudInit_rejectsUnsafeDesktopProfile(t *testing.T) {
 }
 
 func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
-	cfg := &BootstrapConfig{DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev", NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true}
+	cfg := &BootstrapConfig{DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev", NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true}
 	out, err := RenderCloudInit(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"desktopctl-setup-public-tls", "ufw allow 8443/tcp", "ufw allow 80/tcp", "--standalone", "--preferred-challenges http"} {
+	for _, want := range []string{"desktopctl-setup-public-tls", "ufw allow 8443/tcp", "ufw allow 80/tcp", "desktopctl-setup-public-tls prepare 'd-123.console.orchael.dev'", "listen 80 default_server", "--webroot", "renewal-hooks/deploy"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("direct noVNC bootstrap missing %q", want)
 		}
+	}
+	for _, obsolete := range []string{"--standalone", "systemctl stop nginx"} {
+		if strings.Contains(publicNoVNCTLSScript, obsolete) {
+			t.Errorf("public noVNC script contains obsolete bootstrap step %q", obsolete)
+		}
+	}
+	cfg.PublicNoVNCHTTP01Handoff = false
+	out, err = RenderCloudInit(cfg)
+	if err != nil || !strings.Contains(out, "desktopctl-setup-public-tls automatic 'd-123.console.orchael.dev'") {
+		t.Fatal("existing public noVNC callers must retain automatic issuance")
 	}
 	cfg.Hostname = "bad; reboot"
 	if _, err := RenderCloudInit(cfg); err == nil {
 		t.Fatal("unsafe direct hostname accepted")
 	}
+}
+
+func TestRenderCloudInitInstallsFullPublicNoVNCScript(t *testing.T) {
+	cfg := &BootstrapConfig{
+		DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev",
+		NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true,
+	}
+	rendered, err := RenderCloudInit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatal(err)
+	}
+	const opener = "cat >/usr/local/bin/desktopctl-setup-public-tls <<'"
+	for _, entry := range doc.RunCmd {
+		command, ok := entry.(string)
+		if !ok || !strings.HasPrefix(command, opener) {
+			continue
+		}
+		firstLine, contents, _ := strings.Cut(command, "\n")
+		delimiter := strings.TrimSuffix(strings.TrimPrefix(firstLine, opener), "'")
+		// The shell ends the outer heredoc at the first line matching its delimiter.
+		installed, _, found := strings.Cut(contents, "\n"+delimiter+"\n")
+		if !found || strings.TrimRight(installed, "\n") != strings.TrimRight(publicNoVNCTLSScript, "\n") {
+			t.Fatal("cloud-init installed an incomplete public noVNC script")
+		}
+		return
+	}
+	t.Fatal("public noVNC script installation missing from runcmd")
 }
 
 func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
@@ -1498,7 +1542,12 @@ func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
 			site := filepath.Join(dir, "novnc")
 			auth := filepath.Join(dir, "auth.json")
 			initial := `server {
- listen 8443 ssl;
+ listen 80;
+ server_name default;
+}
+server {
+ listen 443 ssl;
+ listen [::]:443 ssl;
  server_name default;
  ssl_certificate /old/fullchain.pem;
  ssl_certificate_key /old/privkey.pem;
@@ -1526,12 +1575,107 @@ func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"server_name d-direct.console.orchael.dev;", "/etc/letsencrypt/live/d-direct.console.orchael.dev/fullchain.pem", "alias /usr/share/novnc/;"} {
+			for _, want := range []string{"listen 8080;", "listen 8443 ssl;", "listen [::]:8443 ssl;", "server_name d-direct.console.orchael.dev;", "/etc/letsencrypt/live/d-direct.console.orchael.dev/fullchain.pem", "alias /usr/share/novnc/;"} {
 				if !strings.Contains(string(out), want) {
 					t.Errorf("configured nginx missing %q", want)
 				}
 			}
+			if strings.Contains(string(out), "listen 443") {
+				t.Fatal("public noVNC retained the baked HTTPS listener")
+			}
+			config, err := os.ReadFile(auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(config), "https://d-direct.console.orchael.dev:8443") {
+				t.Fatal("generation URL does not match the TLS listener")
+			}
 
 		})
 	}
+}
+
+func TestPublicNoVNCShellHandoff(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"bin", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d", "etc/novnc-auth", "etc/letsencrypt/renewal", "var/lib", "run/lock"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("etc/nginx/sites-available/novnc", "server {\n listen 443 ssl;\n server_name old;\n location / { auth_request /_auth/verify; }\n}\n")
+	write("etc/novnc-auth/config.json", "{}")
+	for _, name := range []string{"nginx", "ufw", "systemctl", "systemd-run"} {
+		write("bin/"+name, "#!/bin/sh\nexit 0\n")
+	}
+	write("bin/certbot", "#!/bin/sh\ntest \"$1 $2\" = 'certonly --webroot' || exit 2\nprintf '%s\\n' \"$*\" >>\"$TEST_CERTBOT_LOG\"\ntest \"$TEST_FAIL_CERTBOT\" != yes\n")
+	script := strings.NewReplacer("/etc/", dir+"/etc/", "/var/", dir+"/var/", "/run/lock/", dir+"/run/lock/").Replace(publicNoVNCTLSScript)
+	write("bootstrap", script)
+	log := filepath.Join(dir, "certbot")
+	run := func(want bool, fail string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(dir, "bootstrap")}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "TEST_CERTBOT_LOG="+log, "TEST_FAIL_CERTBOT="+fail)
+		output, err := cmd.CombinedOutput()
+		if (err == nil) != want {
+			t.Fatalf("%s: %v: %s", args[0], err, output)
+		}
+	}
+	missing := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent, stat error: %v", path, err)
+		}
+	}
+	domain := "desktop.example.com"
+	probe, body := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	enabled := filepath.Join(dir, "etc/nginx/sites-enabled/novnc")
+	run(true, "", "prepare", domain, "operator@example.com")
+	run(false, "", "issue", domain, probe)
+	run(false, "", "probe", "different.example.com", probe, body)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
+	file := filepath.Join(dir, "var/www/desktopctl-acme/.well-known/acme-challenge/desktopctl-"+probe)
+	expired := time.Now().Add(-21 * time.Minute)
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(false, "", "issue", domain, probe)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
+	run(true, "", "expire", domain, probe)
+	fresh, err := os.ReadFile(file)
+	if err != nil || string(fresh) != body {
+		t.Fatalf("an old expiration timer removed the refreshed probe: %v", err)
+	}
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "", "expire", domain, probe)
+	missing(file)
+	run(true, "", "probe", domain, probe, body)
+	run(false, "yes", "issue", domain, probe)
+	missing(enabled)
+	run(true, "", "issue", domain, probe)
+	if _, err := os.Readlink(enabled); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(out), "--server https://acme-v02.api.letsencrypt.org/directory") || !strings.Contains(string(out), "--keep-until-expiring") {
+		t.Fatalf("expected production issuance to reuse an existing production certificate: %v", err)
+	}
+	write("etc/letsencrypt/renewal/"+domain+".conf", "server = https://acme-staging-v02.api.letsencrypt.org/directory\n")
+	run(true, "", "issue", domain, probe)
+	out, err = os.ReadFile(log)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "--force-renewal") {
+		t.Fatalf("expected production issuance to replace the staging lineage: %v", err)
+	}
+	run(true, "", "cleanup", domain, probe)
+	missing(file)
+	run(false, "", "issue", domain, probe)
 }
