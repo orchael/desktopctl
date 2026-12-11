@@ -56,7 +56,7 @@ PYDNS
 fi
 
 case "$action" in
-    cleanup|automatic|issue)
+    cleanup|expire|automatic|issue|probe)
         exec 9>/run/lock/desktopctl-public-novnc
         flock -w 120 9
         ;;
@@ -66,8 +66,22 @@ if [[ "$action" != automatic ]]; then
     probe="${3:?probe identifier required}"
     [[ "$probe" =~ ^[0-9a-f]{64}$ ]] || exit 2
     file="$challenges/desktopctl-$probe"
+    probe_ttl=1200
+    probe_age() {
+        local created now
+        created=$(stat -c %Y -- "$file") || return
+        now=$(date +%s) || return
+        printf '%s\n' "$((now - created))"
+    }
     if [[ "$action" == cleanup ]]; then
         rm -f "$file"
+        exit
+    fi
+    if [[ "$action" == expire ]]; then
+        # A timer from an earlier attempt must leave a refreshed file alone.
+        if [[ -f "$file" ]] && age=$(probe_age) && (( age >= probe_ttl )); then
+            rm -f "$file"
+        fi
         exit
     fi
 fi
@@ -78,18 +92,17 @@ case "$action" in
     probe)
         body="${4:?probe body required}"
         [[ "$body" =~ ^[0-9a-f]{64}$ ]] || exit 2
-        systemd-run --quiet --on-active=20m "$0" cleanup "$domain" "$probe"
         printf '%s' "$body" >"$file"
         chmod 644 "$file"
+        systemd-run --quiet --on-active="${probe_ttl}s" "$0" expire "$domain" "$probe"
         exit
         ;;
     automatic) ;;
     issue)
         test -f "$file"
-        created=$(stat -c %Y -- "$file")
-        now=$(date +%s)
+        age=$(probe_age)
         # The file's root-controlled timestamp survives loss of the transient timer.
-        (( created <= now && now - created < 1200 ))
+        (( age >= 0 && age < probe_ttl ))
         ;;
     *) exit 2 ;;
 esac

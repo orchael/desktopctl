@@ -1654,6 +1654,17 @@ func TestPublicNoVNCShellHandoff(t *testing.T) {
 	run(false, "", "issue", domain, probe)
 	missing(log)
 	run(true, "", "probe", domain, probe, body)
+	run(true, "", "expire", domain, probe)
+	fresh, err := os.ReadFile(file)
+	if err != nil || string(fresh) != body {
+		t.Fatalf("an old expiration timer removed the refreshed probe: %v", err)
+	}
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "", "expire", domain, probe)
+	missing(file)
+	run(true, "", "probe", domain, probe, body)
 	run(false, "yes", "issue", domain, probe)
 	missing(enabled)
 	run(true, "", "issue", domain, probe)
