@@ -526,6 +526,48 @@ func TestBridgectlCheckers_returnsExpectedChecks(t *testing.T) {
 	if !checkerCommandContains(checkers, "bridgectl-codex-update-disabled", `check_for_update_on_startup`) {
 		t.Error("bridgectl-codex-update-disabled should inspect the Codex home TOML setting")
 	}
+	if !checkerCommandContains(checkers, "bridgectl-service-active", `bridgectl server status`) {
+		t.Error("bridgectl-service-active should diagnose an unmanaged server when the user service is inactive")
+	}
+}
+
+func TestBridgectlServiceActiveScript(t *testing.T) {
+	for _, tc := range []struct {
+		name, serviceExit, serverStatus string
+		wantExit                        int
+		wantText                        string
+	}{
+		{"managed service active", "0", "Server: running", 0, ""},
+		{"direct server with inactive service", "1", "Server: running", 1, "direct server is running"},
+		{"no server", "1", "Server: not running", 1, "bridgectl.service is inactive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{
+				"systemctl": "#!/bin/sh\nexit " + tc.serviceExit + "\n",
+				"bridgectl": "#!/bin/sh\nprintf '%s\\n' '" + tc.serverStatus + "'\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", bridgectlServiceActiveScript)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
+			out, err := cmd.CombinedOutput()
+			if tc.wantExit == 0 && err != nil {
+				t.Fatalf("active service failed: %v: %s", err, out)
+			}
+			if tc.wantExit != 0 {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.wantExit {
+					t.Fatalf("exit = %v; want %d; output: %s", err, tc.wantExit, out)
+				}
+			}
+			if !strings.Contains(string(out), tc.wantText) {
+				t.Fatalf("output = %q; want %q", out, tc.wantText)
+			}
+		})
+	}
 }
 
 func TestBridgectlCheckers_allSkippedWithNoKey(t *testing.T) {
