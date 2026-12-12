@@ -150,6 +150,18 @@ separately. The current Bridge draft does not yet meet this bake contract.
 The AMI tags and Packer manifest record both revisions, both executable
 digests, the Bridge package digest, and the exact Bridge version.
 
+The execution candidate must boot with systemd 254 or later and unified
+cgroup v2. Fresh execution cloud-init delegates a subtree only to the
+root-owned broker. Systemd places the broker in a `supervisor` subgroup of
+`desktopctl-execution-broker.service`. The broker checks this exact
+membership and the root-owned controls, then creates and removes an empty
+test child before loading its authority or credentials. The dedicated work
+unit sees cgroups read-only and receives no delegation. Cloud-init enables
+only isolation preparation. The runtime still needs separately verified
+atomic process placement, a shared lease gate, and a trusted termination
+receipt. A standard public AMI follows the ordinary desktop profile and
+cannot supply this private execution configuration.
+
 The build host
 checks both copied digests again and installs production dependencies
 with pnpm 10.27.0, the frozen lockfile, and the public npm registry.

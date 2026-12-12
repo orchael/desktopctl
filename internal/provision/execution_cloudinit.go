@@ -86,6 +86,9 @@ User=root
 Group=root
 UMask=0077
 LimitCORE=0
+Delegate=yes
+DelegateSubgroup=supervisor
+KillMode=control-group
 ExecStartPre=/usr/bin/test -f /run/desktopctl/execution-isolation-prepared
 ExecStart=/usr/local/bin/desktopctl execution-host
 `,
@@ -102,6 +105,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
