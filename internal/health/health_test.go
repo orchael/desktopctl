@@ -538,7 +538,7 @@ func TestBridgectlServiceActiveScript(t *testing.T) {
 		wantText                        string
 	}{
 		{"managed service active", "0", "Server: running", 0, ""},
-		{"direct server with inactive service", "1", "Server: running", 1, "direct server is running"},
+		{"direct server with inactive service", "1", "Server: running", 1, "or bridgectl server stop on older releases"},
 		{"no server", "1", "Server: not running", 1, "bridgectl.service is inactive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

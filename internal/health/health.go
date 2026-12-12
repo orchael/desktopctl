@@ -650,7 +650,7 @@ func SystemCheckers(hostname string, sshPort int, user, keyPath string) []Checke
 // user service under the ubuntu account and starts in the /workspace/<repo>
 // working directory. Checks verify the CLI is present, config and credentials
 // are in place, and the user service is active.
-const bridgectlServiceActiveScript = `systemctl --user is-active --quiet bridgectl.service && exit 0; if bridgectl server status 2>/dev/null | grep -q "^Server: running$"; then printf "bridgectl.service is inactive while a direct server is running; finish its sessions, stop it with bridgectl server stop --direct, then start bridgectl.service\n"; else printf "bridgectl.service is inactive\n"; fi; exit 1`
+const bridgectlServiceActiveScript = `systemctl --user is-active --quiet bridgectl.service && exit 0; if bridgectl server status 2>/dev/null | grep -q "^Server: running$"; then printf "bridgectl.service is inactive while a direct server is running; finish its sessions, stop it with bridgectl server stop --direct (or bridgectl server stop on older releases), then start bridgectl.service\n"; else printf "bridgectl.service is inactive\n"; fi; exit 1`
 
 func BridgectlCheckers(hostname string, sshPort int, user, keyPath string) []Checker {
 	t := 20 * time.Second
