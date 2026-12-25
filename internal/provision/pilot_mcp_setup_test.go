@@ -267,18 +267,23 @@ func TestPilotMCPConcurrentDisplayDetection(t *testing.T) {
 	}
 }
 
-func TestRenderCloudInitRestoresPilotAfterProfile(t *testing.T) {
+func TestRenderCloudInitConfiguresPilotWithAndWithoutProfile(t *testing.T) {
 	for _, baked := range []bool{false, true} {
-		out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-pilot", DesktopProfile: "markcallen/ai-desktop-profile", PackagesPreInstalled: baked})
-		if err != nil {
-			t.Fatal(err)
-		}
-		profile := strings.Index(out, "bash ./install.sh")
-		detector := strings.Index(out, "cat >/usr/local/bin/bridgectl-detect-display")
-		pilot := strings.Index(out, "/usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu")
-		clone := strings.Index(out, "# --- clone repositories ---")
-		if profile < 0 || detector <= profile || pilot <= detector || clone <= pilot || !strings.Contains(out, "default_tools_approval_mode") {
-			t.Fatalf("baked=%v: cloud-init must restore display detection and Pilot after profile installation", baked)
+		for _, profileName := range []string{"", "markcallen/ai-desktop-profile"} {
+			out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-pilot", DesktopProfile: profileName, PackagesPreInstalled: baked})
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := strings.Index(out, "bash ./install.sh")
+			detector := strings.Index(out, "cat >/usr/local/bin/bridgectl-detect-display")
+			pilot := strings.Index(out, "/usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu")
+			clone := strings.Index(out, "# --- clone repositories ---")
+			if detector < 0 || pilot <= detector || clone <= pilot || !strings.Contains(out, "default_tools_approval_mode") {
+				t.Fatalf("baked=%v profile=%q: cloud-init must install and verify Pilot before cloning", baked, profileName)
+			}
+			if profileName != "" && (profile < 0 || detector <= profile) {
+				t.Fatalf("baked=%v: cloud-init must restore Pilot after the selected profile", baked)
+			}
 		}
 	}
 }

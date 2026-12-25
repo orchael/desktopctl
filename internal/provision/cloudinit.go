@@ -1096,6 +1096,13 @@ runcmd:
       echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
     fi
 {{- end}}
+    echo "Desktop profile installed: {{ .DesktopProfile }}"
+    ) || exit 1
+{{- end}}
+
+  # --- keep shared Pilot MCP available with or without a desktop profile ---
+  - |
+    set -e
     cat >/usr/local/bin/bridgectl-detect-display <<'SH'
 {{ indent 4 .PilotDisplayDetectScript }}
     SH
@@ -1104,11 +1111,8 @@ runcmd:
 {{ indent 4 .PilotMCPSetupScript }}
     PY
     chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup
-    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
-    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
-    echo "Desktop profile installed: {{ .DesktopProfile }}"
-    ) || exit 1
-{{- end}}
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
 
   # --- clone repositories ---
 {{ range .Repos }}

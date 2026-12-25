@@ -95,7 +95,7 @@ for the `pilot` server and adds `mcp__pilot__*` to Claude's user allow list.
 Both registrations set `PILOT_HEADLESS=false`. The shared launcher preserves
 an existing `DISPLAY` and otherwise uses desktopctl's live display detector, so
 Pilot is available in every agent session and `browser_start` opens visible Chrome.
-Cloud-init reapplies both after a selected profile. Check all registrations with
+Cloud-init reapplies both on every desktop after the optional profile step. Check all registrations with
 `sudo -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status`
 on a newly provisioned desktop, with or without a profile.
 The AMI installs and verifies the pinned Pilot package during baking, so agent
