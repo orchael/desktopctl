@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -28,7 +29,16 @@ PILOT_CLAUDE = {
     "env": {"PILOT_HEADLESS": "false"},
 }
 PILOT_PERMISSION = "mcp__pilot__*"
-TABLE = re.compile(r"^\s*(\[\[?.*\]\]?)\s*(?:#.*)?$")
+
+
+def unrelated_settings(config: dict) -> dict:
+    other = copy.deepcopy(config)
+    servers = other.get("mcp_servers")
+    if isinstance(servers, dict):
+        servers.pop("pilot", None)
+        if not servers:
+            other.pop("mcp_servers")
+    return other
 
 
 def safe_path(path: pathlib.Path) -> None:
@@ -60,34 +70,54 @@ def codex_config(path: pathlib.Path, status: bool) -> bool:
     original = path.read_text(encoding="utf-8") if path.exists() else ""
     parsed = tomllib.loads(original)
     pilot = parsed.get("mcp_servers", {}).get("pilot")
+    expected = tomllib.loads(PILOT_CODEX)["mcp_servers"]["pilot"]
     if status:
-        return pilot == tomllib.loads(PILOT_CODEX)["mcp_servers"]["pilot"]
+        return pilot == expected
+    if pilot == expected:
+        return False
 
-    lines = original.splitlines(keepends=True)
-    kept = []
-    skipping = False
-    for line in lines:
-        match = TABLE.match(line)
-        if match:
-            table = tomllib.loads(match.group(1))
-            keys = []
-            while table:
-                key, table = next(iter(table.items()))
-                keys.append(key)
-                if isinstance(table, list):
-                    table = table[0]
-            skipping = keys[:2] == ["mcp_servers", "pilot"]
-        if not skipping:
-            kept.append(line)
-    updated = "".join(kept).rstrip("\n") + "\n\n" + PILOT_CODEX
-    after = tomllib.loads(updated)
-    before_other = copy.deepcopy(parsed)
-    after_other = copy.deepcopy(after)
-    before_other.get("mcp_servers", {}).pop("pilot", None)
-    after_other.get("mcp_servers", {}).pop("pilot", None)
-    if before_other != after_other:
-        raise ValueError(f"refusing to change unrelated Codex settings in {path}")
-    return write_private(path, updated)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix=".pilot-mcp-", dir=path.parent) as work:
+        staged = pathlib.Path(work) / "config.toml"
+        if path.exists():
+            shutil.copyfile(path, staged)
+        env = os.environ.copy()
+        env["CODEX_HOME"] = work
+        if pilot is not None:
+            subprocess.run(["codex", "mcp", "remove", "pilot"], env=env, check=True,
+                           capture_output=True, text=True, timeout=30)
+        subprocess.run(["codex", "mcp", "add", "--env", "PILOT_HEADLESS=false", "pilot", "--",
+                        LAUNCHER, "--launch"], env=env, check=True,
+                       capture_output=True, text=True, timeout=30)
+        generated = staged.read_text(encoding="utf-8")
+
+    header = "[mcp_servers.pilot]\n"
+    inline = (f'pilot = {{ command = "{LAUNCHER}", args = ["--launch"], '
+              'env = { PILOT_HEADLESS = "false" } }')
+    candidates = []
+    for marker, suffix in (
+        (header, 'startup_timeout_sec = 60\nrequired = true\n'
+                 'default_tools_approval_mode = "approve"\n'),
+        (inline, ', startup_timeout_sec = 60, required = true, '
+                 'default_tools_approval_mode = "approve"'),
+    ):
+        offset = 0
+        while (start := generated.find(marker, offset)) >= 0:
+            if marker == header:
+                insert_at = start + len(marker)
+            else:
+                insert_at = start + len(marker) - 2
+            candidates.append(generated[:insert_at] + suffix + generated[insert_at:])
+            offset = start + len(marker)
+    for updated in candidates:
+        try:
+            after = tomllib.loads(updated)
+        except tomllib.TOMLDecodeError:
+            continue
+        if (after.get("mcp_servers", {}).get("pilot") == expected
+                and unrelated_settings(parsed) == unrelated_settings(after)):
+            return write_private(path, updated)
+    raise ValueError(f"Codex wrote an unexpected MCP configuration in {path}")
 
 
 def launch(detector: pathlib.Path = pathlib.Path("/usr/local/bin/bridgectl-detect-display")) -> None:

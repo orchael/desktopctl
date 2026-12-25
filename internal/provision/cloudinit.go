@@ -1097,7 +1097,7 @@ runcmd:
 {{ indent 4 .PilotMCPSetupScript }}
     PY
     chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup
-    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
     sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
     echo "Desktop profile installed: {{ .DesktopProfile }}"
     ) || exit 1

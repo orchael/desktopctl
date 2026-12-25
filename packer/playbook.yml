@@ -1512,6 +1512,9 @@
       ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
       become: true
       become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
       register: pilot_mcp_setup_result
       changed_when: "'updated' in pilot_mcp_setup_result.stdout"
 

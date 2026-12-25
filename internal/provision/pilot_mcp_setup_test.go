@@ -9,7 +9,37 @@ import (
 	"testing"
 )
 
+func useFakeCodex(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	script := `#!/usr/bin/python3
+import os
+from pathlib import Path
+import sys
+
+path = Path(os.environ["CODEX_HOME"]) / "config.toml"
+text = path.read_text() if path.exists() else ""
+if sys.argv[1:4] == ["mcp", "remove", "pilot"]:
+    text = text.replace('[mcp_servers.pilot]\ncommand = "old"\n', '')
+    text = text.replace('pilot = { command = "old" }\n', '')
+elif sys.argv[1:3] == ["mcp", "add"]:
+    inline = 'mcp_servers = { ballast = { command = "ballast" } }'
+    if inline in text:
+        text = text.replace(inline, 'mcp_servers = { ballast = { command = "ballast" } , pilot = { command = "/usr/local/bin/desktopctl-pilot-mcp-setup", args = ["--launch"], env = { PILOT_HEADLESS = "false" } } }')
+    else:
+        text += '\n[mcp_servers.pilot]\ncommand = "/usr/local/bin/desktopctl-pilot-mcp-setup"\nargs = ["--launch"]\n[mcp_servers.pilot.env]\nPILOT_HEADLESS = "false"\n'
+else:
+    raise SystemExit("unexpected fake Codex arguments")
+path.write_text(text)
+`
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {
+	useFakeCodex(t)
 	home := t.TempDir()
 	codexPaths := []string{
 		filepath.Join(home, ".codex/config.toml"),
@@ -79,6 +109,47 @@ func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {
 		if path == claudeConfig && !strings.Contains(string(content), `"PILOT_HEADLESS": "false"`) {
 			t.Fatal("Pilot must default to visible Chrome")
 		}
+	}
+}
+
+func TestPilotMCPSetupHandlesValidCodexForms(t *testing.T) {
+	useFakeCodex(t)
+	for _, tc := range []struct {
+		name    string
+		initial string
+	}{
+		{"missing config", ""},
+		{"root settings only", "model = \"gpt-5\"\n"},
+		{"inline server map", "model = \"gpt-5\"\nmcp_servers = { ballast = { command = \"ballast\" } }\n"},
+		{"inline pilot and multiline string", "message = '''\n[mcp_servers.pilot]\n'''\n[mcp_servers]\npilot = { command = \"old\" }\nballast = { command = \"ballast\" }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, ".codex/config.toml")
+			if tc.initial != "" {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.initial), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("python3", "pilot_mcp_setup.py", "--home", home)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("setup: %v: %s", err, out)
+			}
+			cmd = exec.Command("python3", "pilot_mcp_setup.py", "--home", home, "--status")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("status: %v: %s", err, out)
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.initial != "" && !strings.Contains(string(content), strings.Split(tc.initial, "\n")[0]) {
+				t.Fatalf("lost unrelated configuration: %s", content)
+			}
+		})
 	}
 }
 
