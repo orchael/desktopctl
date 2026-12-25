@@ -12,6 +12,7 @@ Review `packer/variables.pkrvars.hcl` before building:
 
 ```hcl
 bridgectl_version = "v1.8.0"
+ballast_version   = "v6.0.0"
 bilge_version     = "v2.2.4"
 bilge_sha256      = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 go_version        = "1.26.0"
@@ -25,7 +26,9 @@ image with a different installed package. This does not upgrade existing desktop
 The Packer build starts from the latest public `novnc-desktop-ubuntu-24.04-elementary-*` AMI in
 each requested region. The resulting image adds Docker, GitHub CLI, Python, Go, uv, Homebrew,
 Ansible, AWS CLI, neovim, Node.js, provider runtimes, a pinned `bridgectl` package, and
-Bilge from a checksum-verified release archive.
+Bilge and Ballast from checksum-verified release archives.
+The baked `/home/ubuntu/.config/bridgectl/config.yaml` sets
+`persistence.db_path` to `/home/ubuntu/.config/bridgectl/sessions.db`.
 
 ## Build
 
@@ -69,9 +72,22 @@ The preview must reference the active AMI ID. After creating a desktop, verify t
 ```bash
 desktopctl doctor <desktop-id>
 desktopctl ssh <desktop-id> -- 'docker version && gh --version && go version'
-desktopctl ssh <desktop-id> -- 'sudo -u ubuntu /home/linuxbrew/.linuxbrew/bin/ballast --version'
+desktopctl ssh <desktop-id> -- '/usr/local/bin/ballast --version'
 desktopctl ssh <desktop-id> -- 'bilge --version && bilge scan'
 ```
+
+When a desktop profile is selected, first-boot cloud-init runs `ballast setup`
+after the profile installer for both `/home/ubuntu/.codex` and
+`/home/ubuntu/.config/bridgectl/codex-home`. This restores the Ballast MCP entry
+if the profile replaces Codex configuration while preserving its other MCP
+servers. Verify `cloud-init status --long` reports `done` with no errors, then
+run `ballast setup --status --target codex` with `CODEX_HOME` set to each path.
+Both must report SDLC rules, the management skill at the baked version, and MCP
+configured. Start a new Codex session to verify that it loads the MCP tool.
+
+This post-profile repair is part of desktopctl's generated cloud-init user data.
+Rebuild the desktopctl CLI and launch a fresh desktop to test a change to the
+repair. Rebuild the AMI when the baked Ballast binary or setup changes.
 
 ## Troubleshooting
 

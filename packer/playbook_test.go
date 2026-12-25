@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRepositoryPinsGo126Everywhere(t *testing.T) {
@@ -115,6 +117,10 @@ func TestAMIPlaybookMasksGenericBridgeUnit(t *testing.T) {
 	} {
 		assertFileContains(t, "playbook.yml", want)
 	}
+}
+
+func TestAMIPlaybookConfiguresBridgeSessionPersistence(t *testing.T) {
+	assertFileContains(t, "playbook.yml", "          persistence:\n            db_path: /home/ubuntu/.config/bridgectl/sessions.db")
 }
 
 func TestAMIConfiguresVimAsDefaultEditor(t *testing.T) {
@@ -535,20 +541,72 @@ func TestAMIPlaybookIncludesPinnedDeveloperTerminalRole(t *testing.T) {
       ansible.builtin.command: /usr/bin/gh config set editor vim`)
 }
 
-func TestAMIPlaybookTrustsBallastTapBeforeLoadingIt(t *testing.T) {
-	playbook, err := os.ReadFile("playbook.yml")
-	if err != nil {
-		t.Fatalf("read AMI playbook: %v", err)
+func TestAMIInstallsPinnedBallastAndUserSetup(t *testing.T) {
+	assertFileContains(t, "variables.pkrvars.hcl", `ballast_version               = "v6.0.0"`)
+	assertFileContains(t, "variables.pkrvars.hcl", `ballast_sha256                = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"`)
+	for _, want := range []string{
+		`variable "ballast_version"`,
+		`variable "ballast_sha256"`,
+		`BallastVersion             = var.ballast_version`,
+		`ballast_version=${var.ballast_version} ballast_sha256=${var.ballast_sha256}`,
+	} {
+		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+ballast_version\s+= var\.ballast_version$`)
+	for _, want := range []string{
+		"ballast_version is match('^v6\\.0\\.[0-9]+$')",
+		`checksum: "sha256:{{ ballast_sha256 }}"`,
+		"dest: /usr/local/bin/ballast",
+		"ballast setup --target claude,codex",
+		"ballast setup --status --target claude,codex",
+		"CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home",
+		"ballast setup --target codex",
+		"ballast setup --status --target codex",
+		"become_user: ubuntu",
+		"claude: MCP configured",
+		"codex: MCP configured",
+		"ballast_ver_out.stdout == (ballast_version | regex_replace('^v', ''))",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+}
 
-	contents := string(playbook)
-	trust := strings.Index(contents, "brew trust --tap everydaydevopsio/ballast")
-	tap := strings.Index(contents, "brew tap everydaydevopsio/ballast")
-	if trust < 0 || tap < 0 {
-		t.Fatal("AMI playbook must explicitly trust and tap everydaydevopsio/ballast")
+func TestAMIBallastSetupAssertionsAreYAMLStrings(t *testing.T) {
+	data, err := os.ReadFile("playbook.yml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if trust > tap {
-		t.Fatal("AMI playbook must trust everydaydevopsio/ballast before Homebrew loads the tap")
+	var plays []struct {
+		Tasks []map[string]any `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal(data, &plays); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, play := range plays {
+		for _, task := range play.Tasks {
+			name, _ := task["name"].(string)
+			if name != "Require Ballast user SDLC guidance, skill, and MCP" && name != "Require Ballast in bridgectl Codex home" {
+				continue
+			}
+			seen++
+			assertion, ok := task["ansible.builtin.assert"].(map[string]any)
+			if !ok {
+				t.Fatalf("%s: missing assert task", name)
+			}
+			conditions, ok := assertion["that"].([]any)
+			if !ok || len(conditions) == 0 {
+				t.Fatalf("%s: missing assertion conditions", name)
+			}
+			for _, condition := range conditions {
+				if _, ok := condition.(string); !ok {
+					t.Fatalf("%s: condition parsed as %T, want string", name, condition)
+				}
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("found %d Ballast setup assertions, want 2", seen)
 	}
 }
 

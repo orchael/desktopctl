@@ -384,6 +384,9 @@ runcmd:
             },
         },
         "allowed_paths": ["/workspace"],
+        "persistence": {
+            "db_path": "/home/ubuntu/.config/bridgectl/sessions.db",
+        },
         "runtime": {
             "provider_root": "/opt/bridgectl",
         },
@@ -399,6 +402,7 @@ runcmd:
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         config = default_config
+    config.setdefault("persistence", {})["db_path"] = "/home/ubuntu/.config/bridgectl/sessions.db"
     runtime = config.setdefault("runtime", {})
     if runtime.get("provider_root") in (None, "", "/opt/ai-agent-bridge"):
         runtime["provider_root"] = "/opt/bridgectl"
@@ -741,9 +745,6 @@ runcmd:
   - "systemctl enable novnc-desktop"
   - "systemctl start novnc-desktop"
 {{- else if .PackagesPreInstalled}}
-  # --- update ballast to latest version ---
-  - "sudo -u ubuntu /home/linuxbrew/.linuxbrew/bin/ballast update || echo 'WARNING: ballast update failed'"
-
   # --- TLS + nginx + /app/ route via desktopctl-setup-tls ---
   # Reconfigures ports (80→{{ .NoVNCHTTPPort }}, 443→{{ .NoVNCHTTPSPort }}), obtains a
   # Let's Encrypt cert via DNS-01 (Route53), wires it into the novnc nginx
@@ -1051,6 +1052,26 @@ runcmd:
       exit 1
     fi
     sudo -H -u ubuntu bash -lc 'set -e; cd "$1"; if [ -f "$HOME/.desktop-secrets" ]; then . "$HOME/.desktop-secrets"; fi; bash ./install.sh' _ "$PROFILE_DIR" || exit 1
+{{- if .PackagesPreInstalled}}
+    # Profiles may replace Codex configuration after the AMI bake. Restore and
+    # verify Ballast in both the native and Bridge homes without replacing the
+    # profile's other Codex settings or MCP servers.
+    if [ -x /usr/local/bin/ballast ]; then
+      ballast_version=$(/usr/local/bin/ballast --version) || exit 1
+      for codex_home in /home/ubuntu/.codex /home/ubuntu/.config/bridgectl/codex-home; do
+        sudo -H -u ubuntu env CODEX_HOME="$codex_home" PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/ballast setup --target codex || exit 1
+        ballast_status=$(sudo -H -u ubuntu env CODEX_HOME="$codex_home" PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/ballast setup --status --target codex) || exit 1
+        for required in 'codex: SDLC rules configured' "codex: management skill installed $ballast_version" 'codex: MCP configured'; do
+          case "$ballast_status" in
+            *"$required"*) ;;
+            *) echo "ERROR: Ballast setup incomplete in $codex_home: $required" >&2; exit 1 ;;
+          esac
+        done
+      done
+    else
+      echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
+    fi
+{{- end}}
     echo "Desktop profile installed: {{ .DesktopProfile }}"
     ) || exit 1
 {{- end}}
@@ -1349,7 +1370,8 @@ runcmd:
         --connection local \
         --inventory localhost, \
         --extra-vars @/tmp/avd-vars.json \
-        || echo "WARNING: AVD provisioning failed — check /var/log/cloud-init-output.log"
+        < /dev/null > /var/log/desktopctl-avd-provision.log 2>&1 \
+        || echo "WARNING: AVD provisioning failed — check /var/log/desktopctl-avd-provision.log"
       rm -f /tmp/avd-vars.json
     fi
 {{- end}}

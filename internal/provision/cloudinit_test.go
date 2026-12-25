@@ -418,6 +418,8 @@ func TestRenderCloudInit_bridgectlClearsGitHubTokenOverrides(t *testing.T) {
 
 	checks := []string{
 		`default_config = {`,
+		`"persistence": {`,
+		`config.setdefault("persistence", {})["db_path"] = "/home/ubuntu/.config/bridgectl/sessions.db"`,
 		`"providers": {`,
 		`os.makedirs(os.path.dirname(path), exist_ok=True)`,
 		`config = default_config`,
@@ -842,9 +844,9 @@ func TestRenderCloudInit_packagesPreInstalled(t *testing.T) {
 		t.Error("must not start ai-agent-bridge system daemon (replaced by bridgectl user service)")
 	}
 
-	// ballast update should run to fetch the latest version
-	if !strings.Contains(out, "ballast update") {
-		t.Error("ballast update should be present when PackagesPreInstalled is true")
+	// Ballast is pinned in the AMI and must not change during first boot.
+	if strings.Contains(out, "ballast update") {
+		t.Error("ballast update should be absent when PackagesPreInstalled is true")
 	}
 
 	// desktopctl-setup-tls should be invoked (handles TLS, nginx, certbot)
@@ -1107,6 +1109,7 @@ func TestRenderCloudInit_withAVDs(t *testing.T) {
 		"/opt/desktopctl/desktop-setup.yml",
 		"base64 -d",
 		"avd-vars.json",
+		"< /dev/null > /var/log/desktopctl-avd-provision.log 2>&1",
 	}
 	for _, want := range checks {
 		if !strings.Contains(out, want) {
@@ -1420,6 +1423,43 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	if strings.Contains(block, "github_token") || strings.Contains(block, "ssh_private_key") {
 		t.Error("profile install block must not embed credentials")
+	}
+}
+
+func TestRenderCloudInit_profileRestoresBakedBallastMCP(t *testing.T) {
+	for _, preinstalled := range []bool{false, true} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID:            "d-ballast-profile",
+			DesktopProfile:       "markcallen/ai-desktop-profile",
+			PackagesPreInstalled: preinstalled,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := strings.Index(out, "bash ./install.sh")
+		setup := strings.Index(out, "/usr/local/bin/ballast setup --target codex")
+		status := strings.Index(out, "/usr/local/bin/ballast setup --status --target codex")
+		clone := strings.Index(out, "# --- clone repositories ---")
+		if preinstalled {
+			if profile < 0 || setup <= profile || status <= setup || clone <= status {
+				t.Fatal("Ballast MCP restoration must follow the profile installer and precede repository cloning")
+			}
+			for _, want := range []string{
+				"if [ -x /usr/local/bin/ballast ]; then",
+				"for codex_home in /home/ubuntu/.codex /home/ubuntu/.config/bridgectl/codex-home; do",
+				"CODEX_HOME=\"$codex_home\"",
+				"codex: SDLC rules configured",
+				"codex: management skill installed $ballast_version",
+				"codex: MCP configured",
+				"skipping post-profile setup for this older AMI",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("Ballast setup must verify both Codex homes: missing %q", want)
+				}
+			}
+		} else if setup >= 0 || status >= 0 {
+			t.Fatal("Ballast setup requires a preinstalled AMI")
+		}
 	}
 }
 

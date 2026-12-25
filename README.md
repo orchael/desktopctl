@@ -590,6 +590,8 @@ The CLI looks for `packer/variables.pkrvars.hcl` by default (override with `--va
 # packer/variables.pkrvars.hcl
 aws_region              = "us-east-2"   # dev region; use us-east-1 for prod, us-west-2 for test
 bridgectl_version       = "v1.8.0"
+ballast_version         = "v6.0.0"
+ballast_sha256          = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version           = "v2.2.4"
 bilge_sha256            = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 tailscale_version       = "1.98.9"
@@ -666,7 +668,7 @@ The AMI is built on top of the latest `novnc-desktop-ubuntu-24.04-elementary` ba
 - AWS CLI v2
 - neovim (via snap)
 - Homebrew
-- Ballast (via its Homebrew tap)
+- Ballast 6.0.0 (verified release archive; version and SHA-256 from `ballast_version` and `ballast_sha256` vars). The bake runs `ballast setup` as `ubuntu` to install user SDLC guidance, the Ballast management skill, and local MCP server entries for Claude, native Codex, and bridgectl's separate Codex home. When a selected desktop profile replaces the native Codex config, cloud-init restores Ballast's MCP entry after the profile installer. First boot does not update Ballast.
 - Bilge, including `bilge-linux`, `dev-cache`, and `git-cleaner` (verified release archive; version and SHA-256 from `bilge_version` and `bilge_sha256` vars). Run `bilge scan` for a dry run; cleanup is operator initiated.
 - Helm (verified release archive; version and SHA-256 from `helm_version` and `helm_sha256` vars)
 - tfenv (via Homebrew) with Terraform 1.16.5 installed and selected (version from `terraform_version` var)
