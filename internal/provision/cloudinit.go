@@ -1104,16 +1104,16 @@ runcmd:
   - |
     (
     set -e
-    cat >/usr/local/bin/bridgectl-detect-display <<'SH'
+    cat >/usr/local/bin/bridgectl-detect-display <<'SH' || exit 1
 {{ indent 4 .PilotDisplayDetectScript }}
     SH
-    chmod 0755 /usr/local/bin/bridgectl-detect-display
-    cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY'
+    chmod 0755 /usr/local/bin/bridgectl-detect-display || exit 1
+    cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY' || exit 1
 {{ indent 4 .PilotMCPSetupScript }}
     PY
-    chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup
-    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
-    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
+    chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup || exit 1
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
     ) || exit 1
 
   # --- clone repositories ---

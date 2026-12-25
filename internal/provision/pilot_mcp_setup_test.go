@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func useFakeCodex(t *testing.T) {
@@ -281,12 +283,49 @@ func TestRenderCloudInitConfiguresPilotWithAndWithoutProfile(t *testing.T) {
 			if detector < 0 || pilot <= detector || clone <= pilot || !strings.Contains(out, "default_tools_approval_mode") {
 				t.Fatalf("baked=%v profile=%q: cloud-init must install and verify Pilot before cloning", baked, profileName)
 			}
-			if !strings.Contains(out, "# --- keep shared Pilot MCP available with or without a desktop profile ---\n  - |\n    (\n    set -e") || !strings.Contains(out, "--home /home/ubuntu --status\n    ) || exit 1") {
+			if !strings.Contains(out, "# --- keep shared Pilot MCP available with or without a desktop profile ---\n  - |\n    (\n    set -e") || !strings.Contains(out, "--home /home/ubuntu --status || exit 1\n    ) || exit 1") {
 				t.Fatalf("baked=%v profile=%q: Pilot setup must keep errexit inside a subshell", baked, profileName)
 			}
 			if profileName != "" && (profile < 0 || detector <= profile) {
 				t.Fatalf("baked=%v: cloud-init must restore Pilot after the selected profile", baked)
 			}
 		}
+	}
+}
+
+func TestRenderCloudInitPilotSetupStopsOnInstallFailure(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-pilot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var block string
+	for _, command := range doc.RunCmd {
+		if script, ok := command.(string); ok && strings.Contains(script, "cat >/usr/local/bin/bridgectl-detect-display") {
+			block = script
+			break
+		}
+	}
+	if block == "" {
+		t.Fatal("missing Pilot cloud-init block")
+	}
+	block = strings.Replace(block, "cat >/usr/local/bin/bridgectl-detect-display", "cat >/dev/full", 1)
+	block = strings.Replace(block, "cat >/usr/local/bin/desktopctl-pilot-mcp-setup", "cat >/dev/null", 1)
+	block = strings.ReplaceAll(block, "chmod 0755 /usr/local/bin/bridgectl-detect-display", "true")
+	block = strings.ReplaceAll(block, "chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup", "true")
+	lines := strings.Split(block, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "sudo -H -u ubuntu ") {
+			lines[i] = "true"
+		}
+	}
+	cmd := exec.Command("bash", "-c", strings.Join(lines, "\n"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("Pilot cloud-init ignored detector installation failure: %s", out)
 	}
 }
