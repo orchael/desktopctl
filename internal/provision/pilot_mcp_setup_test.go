@@ -281,6 +281,9 @@ func TestRenderCloudInitConfiguresPilotWithAndWithoutProfile(t *testing.T) {
 			if detector < 0 || pilot <= detector || clone <= pilot || !strings.Contains(out, "default_tools_approval_mode") {
 				t.Fatalf("baked=%v profile=%q: cloud-init must install and verify Pilot before cloning", baked, profileName)
 			}
+			if !strings.Contains(out, "# --- keep shared Pilot MCP available with or without a desktop profile ---\n  - |\n    (\n    set -e") || !strings.Contains(out, "--home /home/ubuntu --status\n    ) || exit 1") {
+				t.Fatalf("baked=%v profile=%q: Pilot setup must keep errexit inside a subshell", baked, profileName)
+			}
 			if profileName != "" && (profile < 0 || detector <= profile) {
 				t.Fatalf("baked=%v: cloud-init must restore Pilot after the selected profile", baked)
 			}

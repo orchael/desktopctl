@@ -1102,6 +1102,7 @@ runcmd:
 
   # --- keep shared Pilot MCP available with or without a desktop profile ---
   - |
+    (
     set -e
     cat >/usr/local/bin/bridgectl-detect-display <<'SH'
 {{ indent 4 .PilotDisplayDetectScript }}
@@ -1113,6 +1114,7 @@ runcmd:
     chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup
     sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
     sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
+    ) || exit 1
 
   # --- clone repositories ---
 {{ range .Repos }}
