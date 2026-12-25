@@ -1748,7 +1748,7 @@
 
     - name: Install bridgectl-detect-display script
       ansible.builtin.copy:
-        src: files/bridgectl-detect-display
+        src: ../internal/provision/pilot_display_detect.sh
         dest: /usr/local/bin/bridgectl-detect-display
         owner: root
         group: root

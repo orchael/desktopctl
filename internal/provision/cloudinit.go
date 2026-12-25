@@ -18,6 +18,9 @@ var codexHomeConfigScript string
 //go:embed pilot_mcp_setup.py
 var pilotMCPSetupScript string
 
+//go:embed pilot_display_detect.sh
+var pilotDisplayDetectScript string
+
 //go:embed public_novnc_tls.sh
 var publicNoVNCTLSScript string
 
@@ -1093,6 +1096,10 @@ runcmd:
       echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
     fi
 {{- end}}
+    cat >/usr/local/bin/bridgectl-detect-display <<'SH'
+{{ indent 4 .PilotDisplayDetectScript }}
+    SH
+    chmod 0755 /usr/local/bin/bridgectl-detect-display
     cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY'
 {{ indent 4 .PilotMCPSetupScript }}
     PY
@@ -1529,6 +1536,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfilePath       string
 		CodexHomeConfigScript    string
 		PilotMCPSetupScript      string
+		PilotDisplayDetectScript string
 		BridgeEnrollScript       string
 		PublicNoVNCTLSScript     string
 	}
@@ -1547,6 +1555,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfilePath:       desktopProfile.Path,
 		CodexHomeConfigScript:    codexHomeConfigScript,
 		PilotMCPSetupScript:      pilotMCPSetupScript,
+		PilotDisplayDetectScript: pilotDisplayDetectScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}

@@ -573,6 +573,7 @@ func TestAMIInstallsPinnedBallastAndUserSetup(t *testing.T) {
 
 func TestAMIConfiguresSharedPilotMCP(t *testing.T) {
 	for _, want := range []string{
+		"src: ../internal/provision/pilot_display_detect.sh",
 		"npm install --prefix /opt/desktopctl/pilot --no-save --package-lock=false --ignore-scripts @everydaydevopsio/pilot@0.7.1",
 		"/opt/desktopctl/pilot/node_modules/.bin/pilot --version",
 		"pilot_version_result.stdout == '0.7.1'",
