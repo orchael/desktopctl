@@ -59,6 +59,13 @@
         that: bridgectl_version is defined and bridgectl_version | length > 0
         fail_msg: "bridgectl_version must be set via --extra-vars (defined in packer/variables.pkrvars.hcl)"
 
+    - name: Require pinned Ballast v6.0 release
+      ansible.builtin.assert:
+        that:
+          - ballast_version is defined and ballast_version is match('^v6\.0\.[0-9]+$')
+          - ballast_sha256 is defined and ballast_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "ballast_version and ballast_sha256 must match a verified Ballast v6.0 release archive"
+
     - name: Require pinned Bilge release
       ansible.builtin.assert:
         that:
@@ -576,27 +583,34 @@
             eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           fi
 
-    - name: Trust everydaydevopsio/ballast Homebrew tap before loading it
-      ansible.builtin.command: >-
-        /home/linuxbrew/.linuxbrew/bin/brew trust --tap everydaydevopsio/ballast
-      changed_when: false
-      become: false
+    - name: Download pinned Ballast release
+      ansible.builtin.get_url:
+        url: "https://github.com/everydaydevopsio/ballast/releases/download/{{ ballast_version }}/ballast_{{ ballast_version | regex_replace('^v', '') }}_linux_amd64.tar.gz"
+        dest: "/tmp/desktopctl-ballast-{{ ballast_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ ballast_sha256 }}"
+        mode: "0644"
 
-    - name: Tap everydaydevopsio/ballast Homebrew tap
-      ansible.builtin.shell: |
-        set -euo pipefail
-        /home/linuxbrew/.linuxbrew/bin/brew tap everydaydevopsio/ballast
-      args:
-        creates: /home/linuxbrew/.linuxbrew/Library/Taps/everydaydevopsio/homebrew-ballast
-        executable: /bin/bash
-      become: false
+    - name: Create Ballast extraction directory
+      ansible.builtin.file:
+        path: "/tmp/desktopctl-ballast-{{ ballast_version }}"
+        state: directory
+        mode: "0755"
 
-    - name: Install ballast via Homebrew
-      ansible.builtin.shell: |
-        /home/linuxbrew/.linuxbrew/bin/brew install everydaydevopsio/ballast/ballast
-      args:
-        creates: /home/linuxbrew/.linuxbrew/bin/ballast
-      become: false
+    - name: Extract pinned Ballast release
+      ansible.builtin.unarchive:
+        src: "/tmp/desktopctl-ballast-{{ ballast_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-ballast-{{ ballast_version }}"
+        remote_src: true
+        creates: "/tmp/desktopctl-ballast-{{ ballast_version }}/ballast"
+
+    - name: Install pinned Ballast binary
+      ansible.builtin.copy:
+        src: "/tmp/desktopctl-ballast-{{ ballast_version }}/ballast"
+        dest: /usr/local/bin/ballast
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
 
     - name: Download pinned Bilge release
       ansible.builtin.get_url:
@@ -1388,6 +1402,37 @@
         content: |
           export PATH="/opt/bridgectl/node_modules/.bin:$PATH"
 
+    - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
+      ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex
+      become: true
+      become_user: ubuntu
+      changed_when: true
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.codex
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Verify Ballast user setup for ubuntu
+      ansible.builtin.command: /usr/local/bin/ballast setup --status --target claude,codex
+      register: ballast_setup_status
+      changed_when: false
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.codex
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Require Ballast user SDLC guidance, skill, and MCP
+      ansible.builtin.assert:
+        that:
+          - "ballast_setup_status.stdout is search('claude: SDLC rules configured')"
+          - "ballast_setup_status.stdout is search('claude: management skill installed')"
+          - "ballast_setup_status.stdout is search('claude: MCP configured')"
+          - "ballast_setup_status.stdout is search('codex: SDLC rules configured')"
+          - "ballast_setup_status.stdout is search('codex: management skill installed')"
+          - "ballast_setup_status.stdout is search('codex: MCP configured')"
+
     - name: Read installed systemd services before masking old bridge
       ansible.builtin.service_facts:
 
@@ -1427,6 +1472,34 @@
       register: codex_home_config_result
       changed_when: "'updated' in codex_home_config_result.stdout"
 
+    - name: Set up Ballast in bridgectl Codex home
+      ansible.builtin.command: /usr/local/bin/ballast setup --target codex
+      become: true
+      become_user: ubuntu
+      changed_when: true
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Verify Ballast setup in bridgectl Codex home
+      ansible.builtin.command: /usr/local/bin/ballast setup --status --target codex
+      register: ballast_bridge_codex_status
+      changed_when: false
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Require Ballast in bridgectl Codex home
+      ansible.builtin.assert:
+        that:
+          - "ballast_bridge_codex_status.stdout is search('codex: SDLC rules configured')"
+          - "ballast_bridge_codex_status.stdout is search('codex: management skill installed')"
+          - "ballast_bridge_codex_status.stdout is search('codex: MCP configured')"
+
     - name: Install bridgectl config with claude and codex providers
       ansible.builtin.copy:
         dest: /home/ubuntu/.config/bridgectl/config.yaml
@@ -1457,6 +1530,9 @@
 
           allowed_paths:
             - "/workspace"
+
+          persistence:
+            db_path: /home/ubuntu/.config/bridgectl/sessions.db
 
           runtime:
             provider_root: "/opt/bridgectl"
@@ -2004,14 +2080,15 @@
         msg: "pyenv version: {{ pyenv_ver_out.stdout }}"
 
     - name: Verify ballast is installed
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/ballast --version
+      ansible.builtin.command: /usr/local/bin/ballast --version
       register: ballast_ver_out
       changed_when: false
       become: false
 
-    - name: Show ballast version
-      ansible.builtin.debug:
-        msg: "Ballast version: {{ ballast_ver_out.stdout }}"
+    - name: Require pinned Ballast version
+      ansible.builtin.assert:
+        that: ballast_ver_out.stdout == (ballast_version | regex_replace('^v', ''))
+        fail_msg: "Ballast version does not match the pinned release"
 
     - name: Verify pinned Bilge executables
       ansible.builtin.command: "/usr/local/bin/{{ item }} --version"

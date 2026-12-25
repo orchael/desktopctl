@@ -2,6 +2,7 @@ package provision
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -418,6 +419,8 @@ func TestRenderCloudInit_bridgectlClearsGitHubTokenOverrides(t *testing.T) {
 
 	checks := []string{
 		`default_config = {`,
+		`"persistence": {`,
+		`config.setdefault("persistence", {})["db_path"] = "/home/ubuntu/.config/bridgectl/sessions.db"`,
 		`"providers": {`,
 		`os.makedirs(os.path.dirname(path), exist_ok=True)`,
 		`config = default_config`,
@@ -842,9 +845,9 @@ func TestRenderCloudInit_packagesPreInstalled(t *testing.T) {
 		t.Error("must not start ai-agent-bridge system daemon (replaced by bridgectl user service)")
 	}
 
-	// ballast update should run to fetch the latest version
-	if !strings.Contains(out, "ballast update") {
-		t.Error("ballast update should be present when PackagesPreInstalled is true")
+	// Ballast is pinned in the AMI and must not change during first boot.
+	if strings.Contains(out, "ballast update") {
+		t.Error("ballast update should be absent when PackagesPreInstalled is true")
 	}
 
 	// desktopctl-setup-tls should be invoked (handles TLS, nginx, certbot)
@@ -1033,6 +1036,8 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 		"amazon-cloudwatch-agent",
 		"desktopctl/syslog",
 		"desktopctl/cloud-init",
+		"desktopctl/avd-provision",
+		"/var/log/desktopctl-avd-provision.log",
 		"retention_in_days",
 		"mem_used_percent",
 		"disk_used_percent",
@@ -1050,6 +1055,58 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 	var v any
 	if err := yaml.Unmarshal([]byte(out), &v); err != nil {
 		t.Errorf("rendered cloud-init with CloudWatch is not valid YAML: %v", err)
+	}
+}
+
+func TestRenderCloudInit_claudeOnboardingPreservesMCP(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-claude-onboarding", PackagesPreInstalled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloudConfig struct {
+		RunCmd []string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &cloudConfig); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, command := range cloudConfig.RunCmd {
+		if strings.Contains(command, "CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'") {
+			script = command
+			break
+		}
+	}
+	if script == "" {
+		t.Fatal("Claude onboarding script not found")
+	}
+	parts := strings.SplitN(script, "python3 - <<'PY'\n", 2)
+	if len(parts) != 2 {
+		t.Fatal("Claude onboarding Python heredoc not found")
+	}
+	code := strings.SplitN(parts[1], "\nPY", 2)[0]
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"ballast":{"command":"/usr/local/bin/ballast"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("python3", "-c", code)
+	cmd.Env = append(os.Environ(), "CLAUDE_JSON="+path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run Claude onboarding merge: %v\n%s", err, output)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config["hasCompletedOnboarding"] != true {
+		t.Fatal("Claude onboarding must be marked complete")
+	}
+	servers, ok := config["mcpServers"].(map[string]any)
+	if !ok || servers["ballast"] == nil {
+		t.Fatal("existing Ballast MCP server must survive Claude onboarding")
 	}
 }
 
@@ -1107,6 +1164,7 @@ func TestRenderCloudInit_withAVDs(t *testing.T) {
 		"/opt/desktopctl/desktop-setup.yml",
 		"base64 -d",
 		"avd-vars.json",
+		"< /dev/null > /var/log/desktopctl-avd-provision.log 2>&1",
 	}
 	for _, want := range checks {
 		if !strings.Contains(out, want) {
@@ -1420,6 +1478,43 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	if strings.Contains(block, "github_token") || strings.Contains(block, "ssh_private_key") {
 		t.Error("profile install block must not embed credentials")
+	}
+}
+
+func TestRenderCloudInit_profileRestoresBakedBallastMCP(t *testing.T) {
+	for _, preinstalled := range []bool{false, true} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID:            "d-ballast-profile",
+			DesktopProfile:       "markcallen/ai-desktop-profile",
+			PackagesPreInstalled: preinstalled,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := strings.Index(out, "bash ./install.sh")
+		setup := strings.Index(out, "/usr/local/bin/ballast setup --target codex")
+		status := strings.Index(out, "/usr/local/bin/ballast setup --status --target codex")
+		clone := strings.Index(out, "# --- clone repositories ---")
+		if preinstalled {
+			if profile < 0 || setup <= profile || status <= setup || clone <= status {
+				t.Fatal("Ballast MCP restoration must follow the profile installer and precede repository cloning")
+			}
+			for _, want := range []string{
+				"if [ -x /usr/local/bin/ballast ]; then",
+				"for codex_home in /home/ubuntu/.codex /home/ubuntu/.config/bridgectl/codex-home; do",
+				"CODEX_HOME=\"$codex_home\"",
+				"codex: SDLC rules configured",
+				"codex: management skill installed $ballast_version",
+				"codex: MCP configured",
+				"skipping post-profile setup for this older AMI",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("Ballast setup must verify both Codex homes: missing %q", want)
+				}
+			}
+		} else if setup >= 0 || status >= 0 {
+			t.Fatal("Ballast setup requires a preinstalled AMI")
+		}
 	}
 }
 

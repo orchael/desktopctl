@@ -1,4 +1,6 @@
 bridgectl_version             = "v1.8.0"
+ballast_version               = "v6.0.0"
+ballast_sha256                = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version                 = "v2.2.4"
 bilge_sha256                  = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
 tailscale_version             = "1.98.9"

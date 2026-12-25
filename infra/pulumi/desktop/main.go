@@ -213,7 +213,9 @@ func run(ctx *pulumi.Context) error {
 	// not yet expose the NestedVirtualization field on InstanceCpuOptionsArgs.
 	// When importInstanceID is set, Pulumi adopts the pre-launched instance;
 	// IgnoreChanges on cpuOptions prevents Pulumi from trying to remove settings
-	// it cannot set itself.
+	// it cannot set itself. User data is already supplied at launch; importing it
+	// as a new input would make the provider stop and restart the instance, which
+	// persistent Spot requests cannot reliably do immediately after launch.
 	if sshKeyName != "" {
 		instanceArgs.KeyName = pulumi.String(sshKeyName)
 	}
@@ -250,7 +252,7 @@ func run(ctx *pulumi.Context) error {
 	if importInstanceID != "" {
 		instanceResourceOpts = append(instanceResourceOpts,
 			pulumi.Import(pulumi.ID(importInstanceID)),
-			pulumi.IgnoreChanges([]string{"cpuOptions"}),
+			pulumi.IgnoreChanges([]string{"cpuOptions", "userData", "userDataBase64"}),
 		)
 	}
 
