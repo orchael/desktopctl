@@ -15,6 +15,9 @@ import (
 //go:embed codex_home_config.py
 var codexHomeConfigScript string
 
+//go:embed pilot_mcp_setup.py
+var pilotMCPSetupScript string
+
 //go:embed public_novnc_tls.sh
 var publicNoVNCTLSScript string
 
@@ -1090,6 +1093,12 @@ runcmd:
       echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
     fi
 {{- end}}
+    cat >/opt/desktopctl/pilot_mcp_setup.py <<'PY'
+{{ indent 4 .PilotMCPSetupScript }}
+    PY
+    chmod 0755 /opt/desktopctl/pilot_mcp_setup.py
+    sudo -H -u ubuntu python3 /opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu python3 /opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu --status || exit 1
     echo "Desktop profile installed: {{ .DesktopProfile }}"
     ) || exit 1
 {{- end}}
@@ -1519,6 +1528,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfileRepository string
 		DesktopProfilePath       string
 		CodexHomeConfigScript    string
+		PilotMCPSetupScript      string
 		BridgeEnrollScript       string
 		PublicNoVNCTLSScript     string
 	}
@@ -1536,6 +1546,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfileRepository: desktopProfile.Repository,
 		DesktopProfilePath:       desktopProfile.Path,
 		CodexHomeConfigScript:    codexHomeConfigScript,
+		PilotMCPSetupScript:      pilotMCPSetupScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}

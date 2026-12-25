@@ -571,6 +571,19 @@ func TestAMIInstallsPinnedBallastAndUserSetup(t *testing.T) {
 	}
 }
 
+func TestAMIConfiguresSharedPilotMCP(t *testing.T) {
+	for _, want := range []string{
+		"src: ../internal/provision/pilot_mcp_setup.py",
+		"dest: /usr/local/bin/desktopctl-pilot-mcp-setup",
+		"Configure Pilot MCP for Claude and both Codex homes",
+		"desktopctl-pilot-mcp-setup --home /home/ubuntu",
+		"desktopctl-pilot-mcp-setup --home /home/ubuntu --status",
+		"Require Pilot MCP and tool approvals",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+}
+
 func TestAMIBallastSetupAssertionsAreYAMLStrings(t *testing.T) {
 	data, err := os.ReadFile("playbook.yml")
 	if err != nil {

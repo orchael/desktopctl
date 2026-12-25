@@ -1402,6 +1402,14 @@
         content: |
           export PATH="/opt/bridgectl/node_modules/.bin:$PATH"
 
+    - name: Install shared Pilot MCP setup
+      ansible.builtin.copy:
+        src: ../internal/provision/pilot_mcp_setup.py
+        dest: /usr/local/bin/desktopctl-pilot-mcp-setup
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
       ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex
       become: true
@@ -1499,6 +1507,19 @@
           - "ballast_bridge_codex_status.stdout is search('codex: SDLC rules configured')"
           - "ballast_bridge_codex_status.stdout is search('codex: management skill installed')"
           - "ballast_bridge_codex_status.stdout is search('codex: MCP configured')"
+
+    - name: Configure Pilot MCP for Claude and both Codex homes
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
+      become: true
+      become_user: ubuntu
+      register: pilot_mcp_setup_result
+      changed_when: "'updated' in pilot_mcp_setup_result.stdout"
+
+    - name: Require Pilot MCP and tool approvals
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
+      become: true
+      become_user: ubuntu
+      changed_when: false
 
     - name: Install bridgectl config with claude and codex providers
       ansible.builtin.copy:
