@@ -2,6 +2,7 @@ package provision
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1035,6 +1036,8 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 		"amazon-cloudwatch-agent",
 		"desktopctl/syslog",
 		"desktopctl/cloud-init",
+		"desktopctl/avd-provision",
+		"/var/log/desktopctl-avd-provision.log",
 		"retention_in_days",
 		"mem_used_percent",
 		"disk_used_percent",
@@ -1052,6 +1055,58 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 	var v any
 	if err := yaml.Unmarshal([]byte(out), &v); err != nil {
 		t.Errorf("rendered cloud-init with CloudWatch is not valid YAML: %v", err)
+	}
+}
+
+func TestRenderCloudInit_claudeOnboardingPreservesMCP(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-claude-onboarding", PackagesPreInstalled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloudConfig struct {
+		RunCmd []string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &cloudConfig); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, command := range cloudConfig.RunCmd {
+		if strings.Contains(command, "CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'") {
+			script = command
+			break
+		}
+	}
+	if script == "" {
+		t.Fatal("Claude onboarding script not found")
+	}
+	parts := strings.SplitN(script, "python3 - <<'PY'\n", 2)
+	if len(parts) != 2 {
+		t.Fatal("Claude onboarding Python heredoc not found")
+	}
+	code := strings.SplitN(parts[1], "\nPY", 2)[0]
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"ballast":{"command":"/usr/local/bin/ballast"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("python3", "-c", code)
+	cmd.Env = append(os.Environ(), "CLAUDE_JSON="+path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run Claude onboarding merge: %v\n%s", err, output)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config["hasCompletedOnboarding"] != true {
+		t.Fatal("Claude onboarding must be marked complete")
+	}
+	servers, ok := config["mcpServers"].(map[string]any)
+	if !ok || servers["ballast"] == nil {
+		t.Fatal("existing Ballast MCP server must survive Claude onboarding")
 	}
 }
 

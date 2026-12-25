@@ -1017,11 +1017,29 @@ runcmd:
 
   # --- suppress Claude Code first-run onboarding (blocks non-interactive use) ---
   - |
-    if [ ! -f /home/ubuntu/.claude.json ]; then
-      printf '{\n  "hasCompletedOnboarding": true\n}\n' > /home/ubuntu/.claude.json
-      chown ubuntu:ubuntu /home/ubuntu/.claude.json
-      chmod 600 /home/ubuntu/.claude.json
-    fi
+    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'
+    import json
+    import os
+    import tempfile
+
+    path = os.environ['CLAUDE_JSON']
+    config = {}
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as source:
+            config = json.load(source)
+    if not isinstance(config, dict):
+        raise ValueError('Claude configuration must be a JSON object')
+    config['hasCompletedOnboarding'] = True
+    fd, temporary = tempfile.mkstemp(prefix='.claude.json.', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as destination:
+            json.dump(config, destination, indent=2)
+            destination.write('\n')
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    PY
 
 {{- if .DesktopProfile}}
   # --- install selected desktop profile ---
@@ -1337,6 +1355,12 @@ runcmd:
               {
                 'file_path': '/var/log/cloud-init-output.log',
                 'log_group_name': '/desktopctl/cloud-init',
+                'log_stream_name': '{instance_id}',
+                'retention_in_days': 14
+              },
+              {
+                'file_path': '/var/log/desktopctl-avd-provision.log',
+                'log_group_name': '/desktopctl/avd-provision',
                 'log_stream_name': '{instance_id}',
                 'retention_in_days': 14
               }
