@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 
 PILOT_PACKAGE = "@everydaydevopsio/pilot@0.7.1"
+PILOT_BIN = pathlib.Path("/opt/desktopctl/pilot/node_modules/.bin/pilot")
 LAUNCHER = "/usr/local/bin/desktopctl-pilot-mcp-setup"
 PILOT_CODEX = (
     '[mcp_servers.pilot]\n'
@@ -20,7 +21,6 @@ PILOT_CODEX = (
     'args = ["--launch"]\n'
     'env = { PILOT_HEADLESS = "false" }\n'
     'startup_timeout_sec = 60\n'
-    'required = true\n'
     'default_tools_approval_mode = "approve"\n'
 )
 PILOT_CLAUDE = {
@@ -96,9 +96,9 @@ def codex_config(path: pathlib.Path, status: bool) -> bool:
               'env = { PILOT_HEADLESS = "false" } }')
     candidates = []
     for marker, suffix in (
-        (header, 'startup_timeout_sec = 60\nrequired = true\n'
+        (header, 'startup_timeout_sec = 60\n'
                  'default_tools_approval_mode = "approve"\n'),
-        (inline, ', startup_timeout_sec = 60, required = true, '
+        (inline, ', startup_timeout_sec = 60, '
                  'default_tools_approval_mode = "approve"'),
     ):
         offset = 0
@@ -132,6 +132,8 @@ def launch(detector: pathlib.Path = pathlib.Path("/usr/local/bin/bridgectl-detec
         else:
             os.environ["DISPLAY"] = ":1"
     os.environ.setdefault("PILOT_HEADLESS", "false")
+    if PILOT_BIN.is_file():
+        os.execv(str(PILOT_BIN), [str(PILOT_BIN)])
     os.execvp("npx", ["npx", "-y", PILOT_PACKAGE])
 
 

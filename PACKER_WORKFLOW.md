@@ -98,8 +98,10 @@ Pilot is available in every agent session and `browser_start` opens visible Chro
 Cloud-init reapplies both after a selected profile. Check all registrations with
 `sudo -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status`
 on a newly provisioned desktop, with or without a profile.
-The first Pilot launch may download the pinned npm package; it needs npm registry
-access. Start a new agent session after changing a registration.
+The AMI installs and verifies the pinned Pilot package during baking, so agent
+startup uses the local binary. Older images without it fall back to downloading
+the pinned package through `npx`. Start a new agent session after changing a
+registration.
 
 ## Troubleshooting
 

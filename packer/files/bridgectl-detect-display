@@ -14,4 +14,9 @@ for lockfile in $(ls /tmp/.X*-lock 2>/dev/null | sort -t X -k2 -n); do
     fi
 done
 : "${disp:=1}"
-printf 'DISPLAY=:%s\n' "$disp" > "${HOME}/.config/bridgectl/display.env"
+target="${HOME}/.config/bridgectl/display.env"
+temporary=$(mktemp "${target}.XXXXXX") || exit 1
+trap 'rm -f "$temporary"' EXIT
+printf 'DISPLAY=:%s\n' "$disp" > "$temporary"
+chmod 0600 "$temporary"
+mv -f "$temporary" "$target"

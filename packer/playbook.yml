@@ -1410,6 +1410,22 @@
         group: root
         mode: "0755"
 
+    - name: Install pinned Pilot MCP package for offline agent startup
+      ansible.builtin.command: npm install --prefix /opt/desktopctl/pilot --no-save --package-lock=false --ignore-scripts @everydaydevopsio/pilot@0.7.1
+      args:
+        creates: /opt/desktopctl/pilot/node_modules/.bin/pilot
+
+    - name: Verify pinned Pilot MCP package as ubuntu
+      ansible.builtin.command: /opt/desktopctl/pilot/node_modules/.bin/pilot --version
+      become: true
+      become_user: ubuntu
+      register: pilot_version_result
+      changed_when: false
+
+    - name: Require pinned Pilot MCP version
+      ansible.builtin.assert:
+        that: pilot_version_result.stdout == '0.7.1'
+
     - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
       ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex
       become: true

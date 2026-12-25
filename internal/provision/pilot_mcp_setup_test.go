@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -83,7 +85,7 @@ func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {
 		}
 		for _, want := range []string{
 			`command = "ballast"`, `model = "gpt-5"`, `command = "other"`, `type = "mcp"`,
-			`default_tools_approval_mode = "approve"`, `PILOT_HEADLESS = "false"`, `required = true`,
+			`default_tools_approval_mode = "approve"`, `PILOT_HEADLESS = "false"`,
 		} {
 			if !strings.Contains(string(content), want) {
 				t.Fatalf("%s missing %q", path, want)
@@ -199,7 +201,7 @@ func TestPilotMCPLauncherUsesSessionDisplayOrDetector(t *testing.T) {
 		{"detected display", "", ":7|false|-y @everydaydevopsio/pilot@0.7.1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("python3", "-c", "import pathlib, pilot_mcp_setup; pilot_mcp_setup.launch(pathlib.Path('"+detector+"'))")
+			cmd := exec.Command("python3", "-c", "import pathlib, pilot_mcp_setup; pilot_mcp_setup.PILOT_BIN = pathlib.Path('missing'); pilot_mcp_setup.launch(pathlib.Path('"+detector+"'))")
 			cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + os.Getenv("PATH")}
 			if tc.display != "" {
 				cmd.Env = append(cmd.Env, "DISPLAY="+tc.display)
@@ -209,6 +211,45 @@ func TestPilotMCPLauncherUsesSessionDisplayOrDetector(t *testing.T) {
 				t.Fatalf("launch: %v: got %q, want %q", err, out, tc.want)
 			}
 		})
+	}
+}
+
+func TestPilotMCPConcurrentDisplayDetection(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "npx"), []byte("#!/bin/sh\nprintf '%s\\n' \"$DISPLAY\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	detector, err := filepath.Abs(filepath.Join("..", "..", "packer", "files", "bridgectl-detect-display"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	results := make(chan string, 12)
+	for i := 0; i < 12; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			cmd := exec.Command("python3", "-c", "import pathlib, pilot_mcp_setup; pilot_mcp_setup.PILOT_BIN = pathlib.Path('missing'); pilot_mcp_setup.launch(pathlib.Path('"+detector+"'))")
+			cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + os.Getenv("PATH")}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				results <- err.Error() + ": " + string(out)
+				return
+			}
+			results <- strings.TrimSpace(string(out))
+		}()
+	}
+	group.Wait()
+	close(results)
+	valid := regexp.MustCompile(`^:[0-9]+$`)
+	for result := range results {
+		if !valid.MatchString(result) {
+			t.Fatalf("invalid display from concurrent launch: %q", result)
+		}
 	}
 }
 
