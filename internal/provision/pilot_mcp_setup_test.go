@@ -19,7 +19,7 @@ func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		initial := "model = \"gpt-5\"\n[mcp_servers.pilot]\ncommand = \"old\"\n[mcp_servers.ballast]\ncommand = \"ballast\"\n"
+		initial := "model = \"gpt-5\"\n[mcp_servers.pilot]\ncommand = \"old\"\n[mcp_servers.ballast]\ncommand = \"ballast\"\n[mcp_servers.\"pilot.custom\"]\ncommand = \"other\"\n[[tools]]\ntype = \"mcp\"\n"
 		if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			`command = "ballast"`, `model = "gpt-5"`, `@everydaydevopsio/pilot@0.7.1`,
+			`command = "ballast"`, `model = "gpt-5"`, `command = "other"`, `type = "mcp"`,
 			`default_tools_approval_mode = "approve"`, `PILOT_HEADLESS = "false"`, `required = true`,
 		} {
 			if !strings.Contains(string(content), want) {
@@ -104,13 +104,50 @@ func TestPilotMCPSetupRejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestPilotMCPLauncherUsesSessionDisplayOrDetector(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	detector := filepath.Join(bin, "detect-display")
+	detectScript := "#!/bin/sh\nmkdir -p \"$HOME/.config/bridgectl\"\nprintf 'DISPLAY=:7\\n' >\"$HOME/.config/bridgectl/display.env\"\n"
+	if err := os.WriteFile(detector, []byte(detectScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	npx := filepath.Join(bin, "npx")
+	if err := os.WriteFile(npx, []byte("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$DISPLAY\" \"$PILOT_HEADLESS\" \"$*\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		display string
+		want    string
+	}{
+		{"session display", ":9", ":9|false|-y @everydaydevopsio/pilot@0.7.1"},
+		{"detected display", "", ":7|false|-y @everydaydevopsio/pilot@0.7.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("python3", "-c", "import pathlib, pilot_mcp_setup; pilot_mcp_setup.launch(pathlib.Path('"+detector+"'))")
+			cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":" + os.Getenv("PATH")}
+			if tc.display != "" {
+				cmd.Env = append(cmd.Env, "DISPLAY="+tc.display)
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("launch: %v: got %q, want %q", err, out, tc.want)
+			}
+		})
+	}
+}
+
 func TestRenderCloudInitRestoresPilotAfterProfile(t *testing.T) {
 	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-pilot", DesktopProfile: "markcallen/ai-desktop-profile", PackagesPreInstalled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	profile := strings.Index(out, "bash ./install.sh")
-	pilot := strings.Index(out, "/opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu")
+	pilot := strings.Index(out, "/usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu")
 	clone := strings.Index(out, "# --- clone repositories ---")
 	if profile < 0 || pilot <= profile || clone <= pilot || !strings.Contains(out, "default_tools_approval_mode") {
 		t.Fatal("cloud-init must restore and verify Pilot after profile installation")

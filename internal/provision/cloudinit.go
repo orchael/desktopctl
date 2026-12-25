@@ -1093,12 +1093,12 @@ runcmd:
       echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
     fi
 {{- end}}
-    cat >/opt/desktopctl/pilot_mcp_setup.py <<'PY'
+    cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY'
 {{ indent 4 .PilotMCPSetupScript }}
     PY
-    chmod 0755 /opt/desktopctl/pilot_mcp_setup.py
-    sudo -H -u ubuntu python3 /opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu || exit 1
-    sudo -H -u ubuntu python3 /opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu --status || exit 1
+    chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
     echo "Desktop profile installed: {{ .DesktopProfile }}"
     ) || exit 1
 {{- end}}

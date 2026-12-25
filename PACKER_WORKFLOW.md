@@ -92,12 +92,12 @@ repair. Rebuild the AMI when the baked Ballast binary or setup changes.
 The AMI also registers Pilot MCP 0.7.1 for Claude, native Codex, and bridgectl's
 Codex home. Its shared setup gives Codex `default_tools_approval_mode = "approve"`
 for the `pilot` server and adds `mcp__pilot__*` to Claude's user allow list.
-Both registrations set `PILOT_HEADLESS=false` and `DISPLAY=:1`, so Pilot is
-available in every agent session and `browser_start` opens visible Chrome.
+Both registrations set `PILOT_HEADLESS=false`. The shared launcher preserves
+an existing `DISPLAY` and otherwise uses desktopctl's live display detector, so
+Pilot is available in every agent session and `browser_start` opens visible Chrome.
 Cloud-init reapplies both after a selected profile. Check all registrations with
-`sudo -u ubuntu python3 /opt/desktopctl/pilot_mcp_setup.py --home /home/ubuntu --status`
-on a newly provisioned desktop. On the baked AMI, use
-`/usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status` as `ubuntu`.
+`sudo -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status`
+on a newly provisioned desktop, with or without a profile.
 The first Pilot launch may download the pinned npm package; it needs npm registry
 access. Start a new agent session after changing a registration.
 
