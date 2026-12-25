@@ -21,6 +21,9 @@ import sys
 
 path = Path(os.environ["CODEX_HOME"]) / "config.toml"
 text = path.read_text() if path.exists() else ""
+if os.environ.get("FAIL_CODEX") == "1":
+    print("invalid fixture config", file=sys.stderr)
+    raise SystemExit(2)
 if sys.argv[1:4] == ["mcp", "remove", "pilot"]:
     text = text.replace('[mcp_servers.pilot]\ncommand = "old"\n', '')
     text = text.replace('pilot = { command = "old" }\n', '')
@@ -38,6 +41,17 @@ path.write_text(text)
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
+func TestPilotMCPSetupReportsCodexError(t *testing.T) {
+	useFakeCodex(t)
+	t.Setenv("FAIL_CODEX", "1")
+	home := t.TempDir()
+	cmd := exec.Command("python3", "pilot_mcp_setup.py", "--home", home)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "invalid fixture config") || !strings.Contains(string(out), filepath.Join(home, ".codex/config.toml")) {
+		t.Fatalf("missing useful Codex diagnostic: %v: %s", err, out)
+	}
 }
 
 func TestPilotMCPSetupPreservesOtherServersAndApprovesTools(t *testing.T) {

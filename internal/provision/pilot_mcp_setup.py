@@ -41,6 +41,14 @@ def unrelated_settings(config: dict) -> dict:
     return other
 
 
+def run_codex(args: list[str], env: dict[str, str], path: pathlib.Path) -> None:
+    try:
+        subprocess.run(args, env=env, check=True, capture_output=True, text=True, timeout=30)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "no diagnostic").strip()[-2000:]
+        raise RuntimeError(f"Codex MCP setup failed for {path}: {detail}") from error
+
+
 def safe_path(path: pathlib.Path) -> None:
     if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
         raise RuntimeError(f"refusing symlinked configuration path: {path}")
@@ -84,11 +92,9 @@ def codex_config(path: pathlib.Path, status: bool) -> bool:
         env = os.environ.copy()
         env["CODEX_HOME"] = work
         if pilot is not None:
-            subprocess.run(["codex", "mcp", "remove", "pilot"], env=env, check=True,
-                           capture_output=True, text=True, timeout=30)
-        subprocess.run(["codex", "mcp", "add", "--env", "PILOT_HEADLESS=false", "pilot", "--",
-                        LAUNCHER, "--launch"], env=env, check=True,
-                       capture_output=True, text=True, timeout=30)
+            run_codex(["codex", "mcp", "remove", "pilot"], env, path)
+        run_codex(["codex", "mcp", "add", "--env", "PILOT_HEADLESS=false", "pilot", "--",
+                   LAUNCHER, "--launch"], env, path)
         generated = staged.read_text(encoding="utf-8")
 
     header = "[mcp_servers.pilot]\n"
