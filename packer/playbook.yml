@@ -1402,6 +1402,30 @@
         content: |
           export PATH="/opt/bridgectl/node_modules/.bin:$PATH"
 
+    - name: Install shared Pilot MCP setup
+      ansible.builtin.copy:
+        src: ../internal/provision/pilot_mcp_setup.py
+        dest: /usr/local/bin/desktopctl-pilot-mcp-setup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install pinned Pilot MCP package for offline agent startup
+      ansible.builtin.command: npm install --prefix /opt/desktopctl/pilot --no-save --package-lock=false --ignore-scripts @everydaydevopsio/pilot@0.7.1
+      args:
+        creates: /opt/desktopctl/pilot/node_modules/.bin/pilot
+
+    - name: Verify pinned Pilot MCP package as ubuntu
+      ansible.builtin.command: /opt/desktopctl/pilot/node_modules/.bin/pilot --version
+      become: true
+      become_user: ubuntu
+      register: pilot_version_result
+      changed_when: false
+
+    - name: Require pinned Pilot MCP version
+      ansible.builtin.assert:
+        that: pilot_version_result.stdout == '0.7.1'
+
     - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
       ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex
       become: true
@@ -1499,6 +1523,22 @@
           - "ballast_bridge_codex_status.stdout is search('codex: SDLC rules configured')"
           - "ballast_bridge_codex_status.stdout is search('codex: management skill installed')"
           - "ballast_bridge_codex_status.stdout is search('codex: MCP configured')"
+
+    - name: Configure Pilot MCP for Claude and both Codex homes
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+      register: pilot_mcp_setup_result
+      changed_when: "'updated' in pilot_mcp_setup_result.stdout"
+
+    - name: Require Pilot MCP and tool approvals
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
+      become: true
+      become_user: ubuntu
+      changed_when: false
 
     - name: Install bridgectl config with claude and codex providers
       ansible.builtin.copy:
@@ -1708,7 +1748,7 @@
 
     - name: Install bridgectl-detect-display script
       ansible.builtin.copy:
-        src: files/bridgectl-detect-display
+        src: ../internal/provision/pilot_display_detect.sh
         dest: /usr/local/bin/bridgectl-detect-display
         owner: root
         group: root

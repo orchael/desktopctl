@@ -89,6 +89,20 @@ This post-profile repair is part of desktopctl's generated cloud-init user data.
 Rebuild the desktopctl CLI and launch a fresh desktop to test a change to the
 repair. Rebuild the AMI when the baked Ballast binary or setup changes.
 
+The AMI also registers Pilot MCP 0.7.1 for Claude, native Codex, and bridgectl's
+Codex home. Its shared setup gives Codex `default_tools_approval_mode = "approve"`
+for the `pilot` server and adds `mcp__pilot__*` to Claude's user allow list.
+Both registrations set `PILOT_HEADLESS=false`. The shared launcher preserves
+an existing `DISPLAY` and otherwise uses desktopctl's live display detector, so
+Pilot is available in every agent session and `browser_start` opens visible Chrome.
+Cloud-init reapplies both on every desktop after the optional profile step. Check all registrations with
+`sudo -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status`
+on a newly provisioned desktop, with or without a profile.
+The AMI installs and verifies the pinned Pilot package during baking, so agent
+startup uses the local binary. Older images without it fall back to downloading
+the pinned package through `npx`. Start a new agent session after changing a
+registration.
+
 ## Troubleshooting
 
 Packer stops unattended-upgrades before Ansible runs and waits for dpkg locks to clear. If a

@@ -15,6 +15,12 @@ import (
 //go:embed codex_home_config.py
 var codexHomeConfigScript string
 
+//go:embed pilot_mcp_setup.py
+var pilotMCPSetupScript string
+
+//go:embed pilot_display_detect.sh
+var pilotDisplayDetectScript string
+
 //go:embed public_novnc_tls.sh
 var publicNoVNCTLSScript string
 
@@ -1094,6 +1100,22 @@ runcmd:
     ) || exit 1
 {{- end}}
 
+  # --- keep shared Pilot MCP available with or without a desktop profile ---
+  - |
+    (
+    set -e
+    cat >/usr/local/bin/bridgectl-detect-display <<'SH' || exit 1
+{{ indent 4 .PilotDisplayDetectScript }}
+    SH
+    chmod 0755 /usr/local/bin/bridgectl-detect-display || exit 1
+    cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY' || exit 1
+{{ indent 4 .PilotMCPSetupScript }}
+    PY
+    chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup || exit 1
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
+    ) || exit 1
+
   # --- clone repositories ---
 {{ range .Repos }}
   - |
@@ -1519,6 +1541,8 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfileRepository string
 		DesktopProfilePath       string
 		CodexHomeConfigScript    string
+		PilotMCPSetupScript      string
+		PilotDisplayDetectScript string
 		BridgeEnrollScript       string
 		PublicNoVNCTLSScript     string
 	}
@@ -1536,6 +1560,8 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfileRepository: desktopProfile.Repository,
 		DesktopProfilePath:       desktopProfile.Path,
 		CodexHomeConfigScript:    codexHomeConfigScript,
+		PilotMCPSetupScript:      pilotMCPSetupScript,
+		PilotDisplayDetectScript: pilotDisplayDetectScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}
