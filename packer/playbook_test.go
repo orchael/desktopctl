@@ -588,6 +588,16 @@ func TestAMIConfiguresSharedPilotMCP(t *testing.T) {
 	}
 }
 
+func TestAMIInstallsMCAKubernetesMCP(t *testing.T) {
+	for _, want := range []string{
+		"npm install --prefix /opt/desktopctl/mca --no-save --package-lock=false kubernetes-mcp-server@0.0.67",
+		"/opt/desktopctl/mca/node_modules/.bin/kubernetes-mcp-server --version",
+		"mca_mcp_version_result.stdout is search('0[.]0[.]67')",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+}
+
 func TestAMIBallastSetupAssertionsAreYAMLStrings(t *testing.T) {
 	data, err := os.ReadFile("playbook.yml")
 	if err != nil {
