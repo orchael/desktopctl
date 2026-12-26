@@ -1440,7 +1440,7 @@
 
     - name: Require pinned MCA Kubernetes MCP version
       ansible.builtin.assert:
-        that: mca_mcp_version_result.stdout is search('0[.]0[.]67')
+        that: mca_mcp_version_result.stdout is match('^(kubernetes-mcp-server[[:space:]]+)?(version[[:space:]]+)?v?0[.]0[.]67$')
 
     - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
       ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex

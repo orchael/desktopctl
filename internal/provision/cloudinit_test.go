@@ -73,6 +73,9 @@ func TestRenderCloudInitRunnerAgentContext(t *testing.T) {
 		if !strings.Contains(out, "runner_agent_context.py") || !strings.Contains(out, "desktopctl:runner-context begin") {
 			t.Fatal("runner context installer missing")
 		}
+		if !strings.Contains(out, "/usr/local/go/bin:/opt/flutter/bin") {
+			t.Fatal("runner context detection PATH omits installed Go or Flutter")
+		}
 		var document map[string]any
 		if err := yaml.Unmarshal([]byte(out), &document); err != nil {
 			t.Fatalf("runner context cloud-init is invalid YAML: %v", err)
@@ -201,6 +204,17 @@ func TestBridgeEnrollmentHelper(t *testing.T) {
 	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "bridge_enroll_test.py")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Bridge enrollment helper tests failed: %v: %s", err, output)
+	}
+}
+
+func TestRunnerAgentContextHelper(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "runner_agent_context_test.py")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Runner agent context helper tests failed: %v: %s", err, output)
 	}
 }
 
