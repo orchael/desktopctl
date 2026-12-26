@@ -61,6 +61,33 @@ func TestRenderCloudInit(t *testing.T) {
 	}
 }
 
+func TestRenderCloudInitRunnerAgentContext(t *testing.T) {
+	for _, profile := range []string{"", "markcallen/ai-desktop-profile"} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID: "d-runner-context", DesktopProfile: profile,
+			WorkspacePath: "/workspace", PackagesPreInstalled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "runner_agent_context.py") || !strings.Contains(out, "desktopctl:runner-context begin") {
+			t.Fatal("runner context installer missing")
+		}
+		var document map[string]any
+		if err := yaml.Unmarshal([]byte(out), &document); err != nil {
+			t.Fatalf("runner context cloud-init is invalid YAML: %v", err)
+		}
+		if profile != "" {
+			if !strings.Contains(out, "ai-desktop-profile/agent-context.md") {
+				t.Fatal("selected profile context missing")
+			}
+			if strings.Index(out, "Desktop profile installed:") > strings.Index(out, "python3 /opt/desktopctl/runner_agent_context.py") {
+				t.Fatal("runner context must install after the profile")
+			}
+		}
+	}
+}
+
 func TestRenderCloudInitBridgeEnrollment(t *testing.T) {
 	const secret = "/desktopctl/dev/us-east-1/acme/bridgectl"
 	base := &BootstrapConfig{DesktopID: "d-001", AWSRegion: "us-east-1"}

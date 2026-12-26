@@ -27,6 +27,9 @@ var publicNoVNCTLSScript string
 //go:embed bridge_enroll.py
 var bridgeEnrollScript string
 
+//go:embed runner_agent_context.py
+var runnerAgentContextScript string
+
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
 	BridgectlVersion      = "v1.8.0"
@@ -1116,6 +1119,18 @@ runcmd:
     sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
     ) || exit 1
 
+  # --- describe the installed runner to both agent providers ---
+  - |
+    (
+    set -e
+    cat >/opt/desktopctl/runner_agent_context.py <<'PY' || exit 1
+{{ indent 4 .RunnerAgentContextScript }}
+    PY
+    chmod 0755 /opt/desktopctl/runner_agent_context.py
+    sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin \
+      python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
+    ) || exit 1
+
   # --- clone repositories ---
 {{ range .Repos }}
   - |
@@ -1543,6 +1558,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		CodexHomeConfigScript    string
 		PilotMCPSetupScript      string
 		PilotDisplayDetectScript string
+		RunnerAgentContextScript string
 		BridgeEnrollScript       string
 		PublicNoVNCTLSScript     string
 	}
@@ -1562,6 +1578,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		CodexHomeConfigScript:    codexHomeConfigScript,
 		PilotMCPSetupScript:      pilotMCPSetupScript,
 		PilotDisplayDetectScript: pilotDisplayDetectScript,
+		RunnerAgentContextScript: runnerAgentContextScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}

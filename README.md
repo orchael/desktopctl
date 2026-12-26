@@ -490,6 +490,7 @@ agent:
 
 See `config.example.yaml` at the repo root for a fully commented example.
 For optional desktop setup bundles and their dedicated environment-variable secrets, see [desktop profiles](docs/DESKTOP_PROFILES.md).
+New desktops also give Claude and both Codex homes a desktopctl runner briefing with detected tools, workspace rules, and any selected profile capabilities; see the [agent-host guide](docs/desktopctl.md#agent-runner-briefing).
 
 ## Full lifecycle workflow
 
