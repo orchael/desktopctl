@@ -592,9 +592,28 @@ func TestAMIInstallsMCAKubernetesMCP(t *testing.T) {
 	for _, want := range []string{
 		"npm install --prefix /opt/desktopctl/mca --no-save --package-lock=false kubernetes-mcp-server@0.0.67",
 		"/opt/desktopctl/mca/node_modules/.bin/kubernetes-mcp-server --version",
-		"mca_mcp_version_result.stdout is match('^(kubernetes-mcp-server[[:space:]]+)?(version[[:space:]]+)?v?0[.]0[.]67$')",
+		"mca_mcp_version_result.stdout is match('^v0[.]0[.]67$')",
 	} {
 		assertFileContains(t, "playbook.yml", want)
+	}
+	data, err := os.ReadFile("playbook.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "mca_mcp_version_result.stdout is match('"
+	_, expression, found := strings.Cut(string(data), prefix)
+	if !found {
+		t.Fatal("MCA MCP version assertion missing")
+	}
+	pattern, _, found := strings.Cut(expression, "')")
+	if !found {
+		t.Fatal("MCA MCP version assertion is malformed")
+	}
+	version := regexp.MustCompile(pattern)
+	for _, value := range []string{"v0.0.67", "0.0.67", "v0.0.670", "v0.0.67-rc.1"} {
+		if got, want := version.MatchString(value), value == "v0.0.67"; got != want {
+			t.Errorf("version assertion matched %q = %v, want %v", value, got, want)
+		}
 	}
 }
 
