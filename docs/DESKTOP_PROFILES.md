@@ -77,6 +77,8 @@ install.sh
 
 A profile may also contain tool-specific files, such as `codex/config.toml` or `claude/settings.json`, and may install any desktop tools or user configuration it owns.
 
+A profile may provide `agent-context.md` beside `profile.yaml`. desktopctl includes its contents in the user-level runner briefing after the installer completes. Keep it short and describe only capabilities the installer actually provides. Do not put credentials, project policy, or generic development rules in it. The file must be a regular file no larger than 8 KiB.
+
 `install.sh` is the installation boundary. It must be idempotent and must not contain credentials. desktopctl supplies credentials separately through Secrets Manager.
 
 The installer runs as the desktop user from the selected profile directory, after GitHub authentication and Claude onboarding and before workspace repositories are cloned or bridgectl starts. It should fail with a nonzero exit status when required setup fails.
@@ -89,6 +91,8 @@ Profiles are applied to the desktop user's home, not copied into workspace repos
 - Claude Code user configuration, if used -> `~/.claude/`
 - other user tools and configuration chosen by the profile
 - repository-specific `.codex/`, `.claude/`, `AGENTS.md`, and `CLAUDE.md` remain owned by each workspace repository
+
+desktopctl adds its own marked runner section to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and bridgectl's separate `codex-home/AGENTS.md`. A profile must preserve those files and any Ballast or operator sections. It should merge settings and change only MCP registrations it owns. desktopctl installs the briefing after the profile and restores its Pilot registration first.
 
 For example, a Bridge worker can be created with `orchael/bridge:profiles/developer`. A Crew review worker can use `orchael/crew:profiles/reviewer` against that same Bridge checkout. The selected worker role therefore does not require changing Bridge itself.
 

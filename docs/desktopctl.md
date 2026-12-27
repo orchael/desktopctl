@@ -2,6 +2,14 @@
 
 This guide covers provisioning, operating, and troubleshooting `bridgectl` on an **desktopctl** Ubuntu 24.04 host — a machine where the bridge runs as a user-level systemd service and spawns AI agent CLIs against repositories under `/workspace`.
 
+## Agent runner briefing
+
+During provisioning, desktopctl writes a short runner briefing into the desktop user's Claude instructions (`~/.claude/CLAUDE.md`) and both Codex instruction homes (`~/.codex/AGENTS.md` and `~/.config/bridgectl/codex-home/AGENTS.md`). The briefing gives agents the workspace layout, provider runtime ownership, Pilot availability, any installed readiness command, and commands detected on the runner. It includes an optional `agent-context.md` from the selected desktop profile.
+
+desktopctl also registers Pilot for Claude and both Codex homes. Codex sets `default_tools_approval_mode = "approve"` on the Pilot server, which covers every Pilot tool unless a per-tool override is later added. Claude allows `mcp__pilot__*`. Provisioning verifies those settings with `desktopctl-pilot-mcp-setup --status`; the selected profile should leave the Pilot registration and approvals alone. [Codex documents the server-wide approval setting](https://learn.chatgpt.com/docs/extend/mcp), and [Claude documents MCP permission patterns](https://code.claude.com/docs/en/settings).
+
+Only the section between `desktopctl:runner-context` markers is managed by desktopctl. Ballast, profile, and operator instructions outside that section survive a rerun. Project instructions stay in the repository. If an agent tool is installed or removed after provisioning, rerun `sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/opt/flutter/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace /workspace` to refresh the detected list. Pass `--profile-context <profile-directory>/agent-context.md` to retain the selected profile's briefing. Start a new agent session to load the refreshed instructions.
+
 ---
 
 ## Architecture and Security Boundary

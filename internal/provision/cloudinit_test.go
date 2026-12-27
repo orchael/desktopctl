@@ -61,6 +61,39 @@ func TestRenderCloudInit(t *testing.T) {
 	}
 }
 
+func TestRenderCloudInitRunnerAgentContext(t *testing.T) {
+	for _, profile := range []string{"", "markcallen/ai-desktop-profile"} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID: "d-runner-context", DesktopProfile: profile,
+			WorkspacePath: "/workspace", PackagesPreInstalled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "runner_agent_context.py") || !strings.Contains(out, "desktopctl:runner-context begin") {
+			t.Fatal("runner context installer missing")
+		}
+		if !strings.Contains(out, "/usr/local/go/bin:/opt/flutter/bin") {
+			t.Fatal("runner context detection PATH omits installed Go or Flutter")
+		}
+		if !strings.Contains(out, "/usr/bin/python3 /opt/desktopctl/runner_agent_context.py") {
+			t.Fatal("runner context must use the system Python regardless of profile PATH")
+		}
+		var document map[string]any
+		if err := yaml.Unmarshal([]byte(out), &document); err != nil {
+			t.Fatalf("runner context cloud-init is invalid YAML: %v", err)
+		}
+		if profile != "" {
+			if !strings.Contains(out, "ai-desktop-profile/agent-context.md") {
+				t.Fatal("selected profile context missing")
+			}
+			if strings.Index(out, "Desktop profile installed:") > strings.Index(out, "python3 /opt/desktopctl/runner_agent_context.py") {
+				t.Fatal("runner context must install after the profile")
+			}
+		}
+	}
+}
+
 func TestRenderCloudInitBridgeEnrollment(t *testing.T) {
 	const secret = "/desktopctl/dev/us-east-1/acme/bridgectl"
 	base := &BootstrapConfig{DesktopID: "d-001", AWSRegion: "us-east-1"}
@@ -174,6 +207,17 @@ func TestBridgeEnrollmentHelper(t *testing.T) {
 	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "bridge_enroll_test.py")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Bridge enrollment helper tests failed: %v: %s", err, output)
+	}
+}
+
+func TestRunnerAgentContextHelper(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "runner_agent_context_test.py")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Runner agent context helper tests failed: %v: %s", err, output)
 	}
 }
 
