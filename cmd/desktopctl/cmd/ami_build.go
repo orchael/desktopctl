@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/orchael/desktopctl/internal/awsx"
 	"github.com/orchael/desktopctl/internal/config"
 	"github.com/orchael/desktopctl/internal/packer"
@@ -425,7 +426,55 @@ func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions
 	if err != nil {
 		return nil, "", err
 	}
+	if err := publishSharedAMIMetadata(ctx, regions, amiIDs); err != nil {
+		return nil, "", err
+	}
 	return amiIDs, novncDesktopVersion, nil
+}
+
+// Packer applies its tags to both AMIs and snapshots, but ec2:SharedTag/ keys
+// are valid only on AMIs. Publish them after the build and copies finish, before
+// the image IDs are recorded or activated.
+func publishSharedAMIMetadata(ctx context.Context, regions []string, amiIDs map[string]string) error {
+	for _, region := range regions {
+		amiID := amiIDs[region]
+		awsCfg, err := awsx.LoadConfig(ctx, region, cfg.AWS.Profile)
+		if err != nil {
+			return fmt.Errorf("load AWS config to tag AMI %s in %s: %w", amiID, region, err)
+		}
+		info, err := awsx.DescribeAMI(ctx, awsCfg, amiID)
+		if err != nil {
+			return fmt.Errorf("describe built AMI %s in %s: %w", amiID, region, err)
+		}
+		input, err := sharedAMITagInput(amiID, info)
+		if err != nil {
+			return fmt.Errorf("prepare shared tags for AMI %s in %s: %w", amiID, region, err)
+		}
+		if _, err := ec2.NewFromConfig(awsCfg).CreateTags(ctx, input); err != nil {
+			return fmt.Errorf("publish shared tags for AMI %s in %s: %w", amiID, region, err)
+		}
+	}
+	return nil
+}
+
+func sharedAMITagInput(amiID string, info *awsx.AMIInfo) (*ec2.CreateTagsInput, error) {
+	if info == nil || info.ID != amiID {
+		return nil, fmt.Errorf("built AMI metadata does not match %s", amiID)
+	}
+	version := info.Tags["BridgeVersion"]
+	if version == "" {
+		return nil, fmt.Errorf("built AMI has no BridgeVersion tag")
+	}
+	if info.Tags["HibernationVerified"] != "false" {
+		return nil, fmt.Errorf("built AMI must start with HibernationVerified=false")
+	}
+	return &ec2.CreateTagsInput{
+		Resources: []string{amiID},
+		Tags: []ec2types.Tag{
+			{Key: aws.String("ec2:SharedTag/BridgeVersion"), Value: aws.String(version)},
+			{Key: aws.String("ec2:SharedTag/HibernationVerified"), Value: aws.String("false")},
+		},
+	}, nil
 }
 
 func selectedRegionAMIs(manifestAMIs map[string]string, regions []string) (map[string]string, error) {

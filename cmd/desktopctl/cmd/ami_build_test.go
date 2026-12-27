@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/orchael/desktopctl/internal/awsx"
 	"github.com/orchael/desktopctl/internal/config"
 	"github.com/orchael/desktopctl/internal/packer"
 	"github.com/orchael/desktopctl/internal/store"
@@ -138,6 +140,47 @@ func TestSelectedRegionAMIs(t *testing.T) {
 	}
 	if _, err := selectedRegionAMIs(manifest, []string{"us-east-1", "ca-central-1"}); err == nil || !strings.Contains(err.Error(), "ca-central-1") {
 		t.Fatalf("missing copy should fail with region context: %v", err)
+	}
+}
+
+func TestSharedAMITagInputTargetsOnlyImage(t *testing.T) {
+	const amiID = "ami-built"
+	info := &awsx.AMIInfo{ID: amiID, Tags: map[string]string{
+		"BridgeVersion": "v1.13.2", "HibernationVerified": "false",
+	}}
+	input, err := sharedAMITagInput(amiID, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(input.Resources, []string{amiID}) {
+		t.Fatalf("tagged resources = %v, want only %s", input.Resources, amiID)
+	}
+	got := map[string]string{}
+	for _, tag := range input.Tags {
+		got[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+	}
+	want := map[string]string{
+		"ec2:SharedTag/BridgeVersion":       "v1.13.2",
+		"ec2:SharedTag/HibernationVerified": "false",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("shared tags = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+		info *awsx.AMIInfo
+	}{
+		{name: "different image", id: "ami-other", info: info},
+		{name: "missing image", id: amiID},
+		{name: "missing version", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"HibernationVerified": "false"}}},
+		{name: "verified before testing", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"BridgeVersion": "v1.13.2", "HibernationVerified": "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sharedAMITagInput(tc.id, tc.info); err == nil {
+				t.Fatal("invalid AMI metadata was accepted")
+			}
+		})
 	}
 }
 
