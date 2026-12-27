@@ -1508,8 +1508,6 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	block := out[profile:clone]
 	for _, want := range []string{
-		"if ! /usr/bin/python3 -c 'import tomllib'",
-		"from tomli import TOMLDecodeError, load, loads",
 		"git@github.com:markcallen/ai-desktop-profile.git",
 		"sudo -H -u ubuntu",
 		"bash -lc",
@@ -1527,6 +1525,20 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	if strings.Contains(block, "github_token") || strings.Contains(block, "ssh_private_key") {
 		t.Error("profile install block must not embed credentials")
+	}
+}
+
+func TestRenderCloudInit_tomllibShimWithoutProfile(t *testing.T) {
+	for _, preinstalled := range []bool{false, true} {
+		out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-jammy", PackagesPreInstalled: preinstalled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := strings.Index(out, "if ! /usr/bin/python3 -c 'import tomllib'")
+		codex := strings.Index(out, "/opt/desktopctl/codex_home_config.py")
+		if shim < 0 || codex <= shim || !strings.Contains(out, "from tomli import TOMLDecodeError, load, loads") {
+			t.Fatalf("preinstalled=%v: tomllib shim must be installed before Python configuration helpers", preinstalled)
+		}
 	}
 }
 

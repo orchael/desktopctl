@@ -191,6 +191,24 @@ packages:
 {{- end}}
 
 runcmd:
+  # --- provide Python 3.11 tomllib API on Ubuntu 22.04 ---
+  - |
+    if ! /usr/bin/python3 -c 'import tomllib' >/dev/null 2>&1; then
+      /usr/bin/python3 - <<'PY'
+    import pathlib
+    import sys
+    import tomli
+
+    local_packages = pathlib.Path(
+        f'/usr/local/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages'
+    )
+    local_packages.mkdir(parents=True, exist_ok=True)
+    (local_packages / 'tomllib.py').write_text(
+        'from tomli import TOMLDecodeError, load, loads\n', encoding='utf-8'
+    )
+    PY
+    fi
+
   # --- bootstrap timing helper ---
   - |
     mkdir -p /opt/desktopctl
@@ -1060,23 +1078,6 @@ runcmd:
   - |
     (
     set -e
-    # Ubuntu 22.04 uses Python 3.10, while some profiles import the Python
-    # 3.11 tomllib module. The AMI includes python3-tomli for this fallback.
-    if ! /usr/bin/python3 -c 'import tomllib' >/dev/null 2>&1; then
-      /usr/bin/python3 - <<'PY'
-    import pathlib
-    import sys
-    import tomli
-
-    local_packages = pathlib.Path(
-        f'/usr/local/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages'
-    )
-    local_packages.mkdir(parents=True, exist_ok=True)
-    (local_packages / 'tomllib.py').write_text(
-        'from tomli import TOMLDecodeError, load, loads\n', encoding='utf-8'
-    )
-    PY
-    fi
     PROFILE_ROOT="/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}"
 {{- if .PublicGitHubSources}}
     PROFILE_SOURCE="https://github.com/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}.git"
