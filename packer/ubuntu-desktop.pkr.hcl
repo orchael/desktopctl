@@ -13,7 +13,13 @@ packer {
 
 variable "bridgectl_version" {
   type        = string
-  description = "bridgectl release tag (e.g. v1.8.0)"
+  description = "bridgectl release tag (e.g. v1.13.2)"
+}
+
+variable "build_instance_type" {
+  type        = string
+  default     = "m6i.2xlarge"
+  description = "EC2 instance type used for the AMI bake"
 }
 
 variable "ballast_version" {
@@ -286,7 +292,7 @@ source "amazon-ebs" "ubuntu" {
   ami_name        = local.execution_candidate ? "desktopctl-execution-v1-${var.build_date}-{{timestamp}}" : "desktopctl-v${var.desktopctl_major}-${var.build_date}-{{timestamp}}"
   imds_support    = local.execution_candidate ? "v2.0" : null
   ami_description = "desktopctl AMI - novnc-desktop elementary base with desktopctl toolchain"
-  instance_type   = "c6i.xlarge"
+  instance_type   = var.build_instance_type
   region          = var.aws_region
   profile         = var.aws_profile != "" ? var.aws_profile : null
   ami_regions     = var.ami_regions

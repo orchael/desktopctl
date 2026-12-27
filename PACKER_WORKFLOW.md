@@ -2,7 +2,7 @@
 
 ## Overview
 
-`desktopctl` builds pre-baked Ubuntu 24.04 desktop AMIs with Packer. The AMI contains the
+`desktopctl` builds pre-baked Ubuntu desktop AMIs with Packer. The AMI contains the
 stateless toolchain and services needed by every desktop. Cloud-init remains responsible for
 runtime-only work: TLS certificates, secret injection, workspace setup, and repository cloning.
 
@@ -11,7 +11,7 @@ runtime-only work: TLS certificates, secret injection, workspace setup, and repo
 Review `packer/variables.pkrvars.hcl` before building:
 
 ```hcl
-bridgectl_version = "v1.8.0"
+bridgectl_version = "v1.13.2"
 ballast_version   = "v6.0.0"
 bilge_version     = "v2.2.4"
 bilge_sha256      = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"
@@ -27,6 +27,9 @@ The Packer build starts from the latest public `novnc-desktop-ubuntu-24.04-eleme
 each requested region. The resulting image adds Docker, GitHub CLI, Python, Go, uv, Homebrew,
 Ansible, AWS CLI, neovim, Node.js, provider runtimes, a pinned `bridgectl` package, and
 Bilge and Ballast from checksum-verified release archives.
+For a hibernation-capable private image, pass a compatible Ubuntu 22.04 Elementary
+noVNC AMI with `--base-ami`. The bake defaults to an `m6i.2xlarge` builder; set
+`build_instance_type` in the Packer variables file to override it.
 The baked `/home/ubuntu/.config/bridgectl/config.yaml` sets
 `persistence.db_path` to `/home/ubuntu/.config/bridgectl/sessions.db`.
 

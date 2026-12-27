@@ -23,6 +23,7 @@ import (
 	secretsmanagertypes "github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
@@ -374,6 +375,20 @@ func StartInstance(ctx context.Context, cfg aws.Config, instanceID string) error
 	_, err := c.StartInstances(ctx, &ec2.StartInstancesInput{
 		InstanceIds: []string{instanceID},
 	})
+	if isIncorrectSpotRequestState(err) {
+		status, statusErr := InstanceStatus(ctx, cfg, instanceID)
+		if statusErr == nil && status.SpotInstanceRequestID != "" {
+			waitCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			ready, waitErr := waitSpotRequestStopComplete(waitCtx, c, status.SpotInstanceRequestID, 5*time.Second)
+			cancel()
+			if waitErr != nil {
+				return fmt.Errorf("wait for Spot request %s to finish stopping: %w", status.SpotInstanceRequestID, waitErr)
+			}
+			if ready {
+				_, err = c.StartInstances(ctx, &ec2.StartInstancesInput{InstanceIds: []string{instanceID}})
+			}
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("start instance %s: %w", instanceID, err)
 	}
@@ -384,6 +399,46 @@ func StartInstance(ctx context.Context, cfg aws.Config, instanceID string) error
 		return fmt.Errorf("wait for instance %s to reach running state: %w", instanceID, err)
 	}
 	return nil
+}
+
+func isIncorrectSpotRequestState(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "IncorrectSpotRequestState"
+}
+
+type spotRequestDescriber interface {
+	DescribeSpotInstanceRequests(context.Context, *ec2.DescribeSpotInstanceRequestsInput, ...func(*ec2.Options)) (*ec2.DescribeSpotInstanceRequestsOutput, error)
+}
+
+// AWS can report the instance stopped before its persistent Spot request has
+// finished moving from marked-for-stop to instance-stopped-by-user.
+func waitSpotRequestStopComplete(ctx context.Context, c spotRequestDescriber, requestID string, interval time.Duration) (bool, error) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		out, err := c.DescribeSpotInstanceRequests(ctx, &ec2.DescribeSpotInstanceRequestsInput{
+			SpotInstanceRequestIds: []string{requestID},
+		})
+		if err != nil {
+			return false, err
+		}
+		if len(out.SpotInstanceRequests) != 1 || out.SpotInstanceRequests[0].Status == nil {
+			return false, fmt.Errorf("Spot request %s has no status", requestID)
+		}
+		switch aws.ToString(out.SpotInstanceRequests[0].Status.Code) {
+		case "instance-stopped-by-user":
+			return true, nil
+		case "marked-for-stop":
+			// The EC2 instance is stopped, but StartInstances is not yet accepted.
+		default:
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 // ModifyInstanceType changes the EC2 instance type for a stopped instance.

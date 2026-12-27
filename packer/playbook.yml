@@ -124,7 +124,13 @@
 
     # The EC2 regional mirror intermittently returns 503 for Noble packages.
     # Use Ubuntu's main archive during the bake so all apt tasks share it.
+    - name: Check whether Ubuntu uses deb822 sources
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/ubuntu.sources
+      register: ubuntu_deb822_sources
+
     - name: Use Ubuntu main archive instead of the EC2 regional mirror
+      when: ubuntu_deb822_sources.stat.exists
       ansible.builtin.replace:
         path: /etc/apt/sources.list.d/ubuntu.sources
         regexp: 'http://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu'
@@ -142,7 +148,7 @@
     - name: Update apt cache
       ansible.builtin.apt:
         update_cache: true
-        cache_valid_time: 3600
+        cache_valid_time: 0
 
     - name: Kill any residual apt/dpkg processes after cache update
       ansible.builtin.shell: |
@@ -162,6 +168,7 @@
           - acl
           - openssl
           - psmisc
+          - python3-tomli
           - python3-yaml
         state: present
 
@@ -1278,12 +1285,14 @@
       register: ubuntu_codename
       changed_when: false
 
+    # bridgectl publishes a Noble suite; its amd64 package depends only on
+    # ca-certificates, so the same signed package can be installed on Jammy.
     - name: Add bridgectl apt repository
       when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/bridgectl.list
         content: |
-          deb [arch={{ dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/bridgectl.asc] https://orchael.github.io/bridgectl/apt {{ ubuntu_codename.stdout }} main
+          deb [arch={{ dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/bridgectl.asc] https://orchael.github.io/bridgectl/apt {{ 'noble' if ubuntu_codename.stdout == 'jammy' else ubuntu_codename.stdout }} main
         mode: "0644"
 
     - name: Install bridgectl from signed apt repository

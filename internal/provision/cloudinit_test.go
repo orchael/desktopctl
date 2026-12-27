@@ -766,7 +766,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 
 func TestBridgectlReleasePin(t *testing.T) {
 	// AUTH-5: image builds and boot-time validation must target the same release.
-	const want = "v1.8.0"
+	const want = "v1.13.2"
 	if BridgectlVersion != want {
 		t.Errorf("CLI bridge pin = %q, want %q", BridgectlVersion, want)
 	}
@@ -786,8 +786,8 @@ func TestBridgectlReleasePin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.8.0"`) {
-			t.Errorf("cloud-init must require package 1.8.0 (preinstalled=%v)", preinstalled)
+		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+			t.Errorf("cloud-init must require package 1.13.2 (preinstalled=%v)", preinstalled)
 		}
 	}
 }
@@ -1505,6 +1505,8 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	block := out[profile:clone]
 	for _, want := range []string{
+		"if ! /usr/bin/python3 -c 'import tomllib'",
+		"from tomli import TOMLDecodeError, load, loads",
 		"git@github.com:markcallen/ai-desktop-profile.git",
 		"sudo -H -u ubuntu",
 		"bash -lc",

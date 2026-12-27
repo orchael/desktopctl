@@ -84,6 +84,9 @@ func TestNovncVersionFromAMIName(t *testing.T) {
 	}{
 		{"novnc-desktop-ubuntu-24.04-elementary-20260525-005909", "20260525-005909"},
 		{"novnc-desktop-ubuntu-24.04-elementary-20260101-120000", "20260101-120000"},
+		{"novnc-desktop-ubuntu-22.04-elementary-20261227-160536", "20261227-160536"},
+		{"novnc-desktop-ubuntu-22.04-hibernate-test-elementary-20261227-160536", "20261227-160536"},
+		{"novnc-desktop-ubuntu-22.04-hibernate-test-openbox-20261227-160536", ""},
 		{"some-other-ami-name", ""},
 		{"", ""},
 		{novncAMINamePrefix, ""},

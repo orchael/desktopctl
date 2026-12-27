@@ -10,7 +10,10 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 PILOT_PACKAGE = "@everydaydevopsio/pilot@0.7.1"
 PILOT_BIN = pathlib.Path("/opt/desktopctl/pilot/node_modules/.bin/pilot")
