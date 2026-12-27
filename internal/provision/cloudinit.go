@@ -1128,7 +1128,7 @@ runcmd:
     PY
     chmod 0755 /opt/desktopctl/runner_agent_context.py
     sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/opt/flutter/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin \
-      python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
+      /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
     ) || exit 1
 
   # --- clone repositories ---

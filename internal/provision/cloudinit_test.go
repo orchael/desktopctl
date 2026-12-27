@@ -76,6 +76,9 @@ func TestRenderCloudInitRunnerAgentContext(t *testing.T) {
 		if !strings.Contains(out, "/usr/local/go/bin:/opt/flutter/bin") {
 			t.Fatal("runner context detection PATH omits installed Go or Flutter")
 		}
+		if !strings.Contains(out, "/usr/bin/python3 /opt/desktopctl/runner_agent_context.py") {
+			t.Fatal("runner context must use the system Python regardless of profile PATH")
+		}
 		var document map[string]any
 		if err := yaml.Unmarshal([]byte(out), &document); err != nil {
 			t.Fatalf("runner context cloud-init is invalid YAML: %v", err)
