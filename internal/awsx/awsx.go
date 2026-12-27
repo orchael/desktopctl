@@ -240,6 +240,13 @@ type AMIInfo struct {
 	State                              string
 }
 
+// AMIHibernationVerified reports an operator's explicit AMI validation tag.
+// Untagged and newly baked images must use Spot stop behavior until a live
+// hibernation/resume test has confirmed guest process preservation.
+func AMIHibernationVerified(info *AMIInfo) bool {
+	return info != nil && info.Tags["HibernationVerified"] == "true"
+}
+
 // DescribeAMI returns metadata for the given AMI ID.
 func DescribeAMI(ctx context.Context, cfg aws.Config, amiID string) (*AMIInfo, error) {
 	c := ec2.NewFromConfig(cfg)
@@ -423,7 +430,7 @@ func waitSpotRequestStopComplete(ctx context.Context, c spotRequestDescriber, re
 			return false, err
 		}
 		if len(out.SpotInstanceRequests) != 1 || out.SpotInstanceRequests[0].Status == nil {
-			return false, fmt.Errorf("Spot request %s has no status", requestID)
+			return false, fmt.Errorf("spot request %s has no status", requestID)
 		}
 		switch aws.ToString(out.SpotInstanceRequests[0].Status.Code) {
 		case "instance-stopped-by-user":

@@ -458,11 +458,14 @@ See [service.md — Security](service.md) for the full mTLS + JWT configuration 
 
 ## Spot interruption hibernation
 
-`create --spot` uses a persistent Spot request. For instance types reporting
-hibernation support, with nested virtualization disabled, the desktop stack
+`create --spot` uses a persistent Spot request. For AMIs tagged
+`HibernationVerified=true` and instance types reporting hibernation support,
+with nested virtualization disabled, the desktop stack
 configures native AWS `hibernate` interruption behavior. Unsupported types, Linux instances with 150 GiB RAM or more, and
 nested-virtualization desktops use `stop`, preserving disk but losing RAM.
-A compatible AMI and sufficient encrypted root storage remain prerequisites.
+Freshly baked and untagged AMIs use `stop` until a live stop/start test proves
+process preservation and the operator marks the AMI verified. Sufficient
+encrypted root storage remains a prerequisite.
 
 AWS handles hibernation without a desktop listener and controls automatic resume
 following reclamation. Only AWS can resume an AWS-interrupted instance. User

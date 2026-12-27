@@ -51,6 +51,7 @@ type Service struct {
 	lifecycleTimeout time.Duration
 	standalone       bool
 	reconcileNested  func(context.Context, *store.Desktop, string) error
+	describeAMI      func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)
 }
 
 // NewService creates a Service. pulumiRunner may be nil; TerminateDesktop and
@@ -65,6 +66,7 @@ func NewService(cfg *appconfig.Config, s store.Store, pulumiRunner PulumiRunner,
 		refreshTimeout:   refreshTimeout,
 		lifecycleTimeout: lifecycleTimeout,
 		reconcileNested:  desktop.ReconcileNestedInstancesAWS,
+		describeAMI:      awsx.DescribeAMI,
 	}
 }
 
@@ -478,6 +480,14 @@ func (s *Service) CreateDesktop(ctx context.Context, organizationID string, req 
 	if err := createReq.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid create request: %w", err)
 	}
+	amiHibernationVerified := false
+	if req.MarketType == "spot" && req.AMIID != "" {
+		info, err := s.describeAMI(ctx, s.awsCfg, req.AMIID)
+		if err != nil {
+			return nil, fmt.Errorf("inspect Spot AMI %s: %w", req.AMIID, err)
+		}
+		amiHibernationVerified = awsx.AMIHibernationVerified(info)
+	}
 	if err := mgr.CreateRecord(ctx, desktopID, createReq); err != nil {
 		return nil, fmt.Errorf("create fleet record: %w", err)
 	}
@@ -498,6 +508,9 @@ func (s *Service) CreateDesktop(ctx context.Context, organizationID string, req 
 		req.MarketType, req.SpotMaxPrice,
 		pulumi.WorkspaceConfig{},
 	)
+	if req.MarketType == "spot" {
+		stackCfg["amiHibernationVerified"] = fmt.Sprintf("%t", amiHibernationVerified)
+	}
 
 	upCtx, upCancel := context.WithTimeout(ctx, s.lifecycleTimeout)
 	defer upCancel()

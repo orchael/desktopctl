@@ -320,6 +320,7 @@ source "amazon-ebs" "ubuntu" {
     DesktopctlMajor            = var.desktopctl_major
     BuildDate                  = var.build_date
     BridgeVersion              = local.bridge_version
+    HibernationVerified        = "false"
     BallastVersion             = var.ballast_version
     BilgeVersion               = var.bilge_version
     TailscaleVersion           = var.tailscale_version

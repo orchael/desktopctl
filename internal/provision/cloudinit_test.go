@@ -1280,6 +1280,9 @@ func TestRenderCloudInit_packagesNotPreInstalled(t *testing.T) {
 	if !strings.Contains(out, "packages:") {
 		t.Error("packages: block should be present when PackagesPreInstalled is false")
 	}
+	if !strings.Contains(out, "  - python3-tomli\n") {
+		t.Error("Jammy package bootstrap must install the tomllib fallback dependency")
+	}
 	if !strings.Contains(out, "package_update:") {
 		t.Error("package_update should be present when PackagesPreInstalled is false")
 	}

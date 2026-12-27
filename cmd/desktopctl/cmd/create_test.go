@@ -104,7 +104,7 @@ func TestRequireAvailableCreateAMI(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			err := requireAvailableCreateAMI(context.Background(), aws.Config{Region: region}, amiID, region,
+			info, err := requireAvailableCreateAMI(context.Background(), aws.Config{Region: region}, amiID, region,
 				func(_ context.Context, cfg aws.Config, gotID string) (*awsx.AMIInfo, error) {
 					called = true
 					if cfg.Region != region || gotID != amiID {
@@ -119,7 +119,13 @@ func TestRequireAvailableCreateAMI(t *testing.T) {
 				if err != nil {
 					t.Fatalf("available AMI rejected: %v", err)
 				}
+				if info != tc.info {
+					t.Fatal("available AMI metadata was not returned")
+				}
 				return
+			}
+			if info != nil {
+				t.Fatal("unavailable AMI returned metadata")
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), amiID) || !strings.Contains(err.Error(), region) {
 				t.Fatalf("error = %v, want AMI, region, and %q", err, tc.wantError)

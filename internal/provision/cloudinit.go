@@ -185,6 +185,7 @@ packages:
   - awscli
   - certbot
   - python3-certbot-dns-route53
+  - python3-tomli
   - ansible
   - gh
 {{- end}}

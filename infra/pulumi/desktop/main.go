@@ -84,6 +84,7 @@ func run(ctx *pulumi.Context) error {
 		marketType = "on-demand"
 	}
 	spotMaxPrice := cfg.Get("spotMaxPrice")
+	amiHibernationVerified := cfg.Get("amiHibernationVerified") == "true"
 	workspaceMode := cfg.Get("workspaceMode")
 	if workspaceMode == "" {
 		workspaceMode = "local"
@@ -130,11 +131,11 @@ func run(ctx *pulumi.Context) error {
 	}
 
 	// Nested virtualization is incompatible with hibernation. For ordinary
-	// Spot desktops, use the instance type capability already queried for sizing.
+	// Spot desktops, also require an AMI that passed a live hibernation test.
 	hibernation := !nestedVirtualization
 	if marketType == "spot" && !nestedVirtualization {
 		// AWS requires Linux instances to have less than 150 GiB of RAM.
-		hibernation = instanceInfo.HibernationSupported && instanceInfo.MemorySize < 150*1024
+		hibernation = amiHibernationVerified && instanceInfo.HibernationSupported && instanceInfo.MemorySize < 150*1024
 	}
 	securityGroupIDs := pulumi.StringArray{pulumi.String(sgID)}
 	if len(allowedPorts) > 0 {

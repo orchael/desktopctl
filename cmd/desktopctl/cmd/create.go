@@ -517,21 +517,25 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	if amiID == "" {
 		return fmt.Errorf("no AMI configured for region %s: set desktop.public_ami_owner, run `desktopctl ami build`, or supply --ami", cfg.AWS.Region)
 	}
-	if !createPreview {
+	var amiInfo *awsx.AMIInfo
+	if !createPreview || createSpot {
 		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
 		if err != nil {
 			return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
 		}
 		if executionLaunch {
-			info, err := awsx.DescribeAMI(ctx, awsCfg, amiID)
+			amiInfo, err = awsx.DescribeAMI(ctx, awsCfg, amiID)
 			if err != nil {
 				return err
 			}
-			if err := executionBinding.verifyAMI(info); err != nil {
+			if err := executionBinding.verifyAMI(amiInfo); err != nil {
 				return err
 			}
-		} else if err := requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI); err != nil {
-			return err
+		} else {
+			amiInfo, err = requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -863,6 +867,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	)
 	stackCfg["dnsEnabled"] = fmt.Sprintf("%t", !createNoDNS)
 	stackCfg["allowPorts"] = allowedPorts
+	if createSpot {
+		stackCfg["amiHibernationVerified"] = fmt.Sprintf("%t", awsx.AMIHibernationVerified(amiInfo))
+	}
 	if executionLaunch {
 		executionBinding.tagConfig(stackCfg)
 	}
@@ -1166,19 +1173,19 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, region string, describe func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)) error {
+func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, region string, describe func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)) (*awsx.AMIInfo, error) {
 	info, err := describe(ctx, awsCfg, amiID)
 	if err != nil {
-		return fmt.Errorf("AMI %s cannot be used in %s: %w; check --ami or omit it to use the active AMI", amiID, region, err)
+		return nil, fmt.Errorf("AMI %s cannot be used in %s: %w; check --ami or omit it to use the active AMI", amiID, region, err)
 	}
 	if info == nil || info.State != string(ec2types.ImageStateAvailable) {
 		state := "unknown"
 		if info != nil {
 			state = info.State
 		}
-		return fmt.Errorf("AMI %s in %s is %s, expected available; check --ami or omit it to use the active AMI", amiID, region, state)
+		return nil, fmt.Errorf("AMI %s in %s is %s, expected available; check --ami or omit it to use the active AMI", amiID, region, state)
 	}
-	return nil
+	return info, nil
 }
 
 type createRepositoryAccess interface {

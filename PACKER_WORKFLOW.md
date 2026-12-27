@@ -30,6 +30,12 @@ Bilge and Ballast from checksum-verified release archives.
 For a hibernation-capable private image, pass a compatible Ubuntu 22.04 Elementary
 noVNC AMI with `--base-ami`. The bake defaults to an `m6i.2xlarge` builder; set
 `build_instance_type` in the Packer variables file to override it.
+Packer tags new images `HibernationVerified=false`. First launch an on-demand
+desktop from the image and confirm a live stop/start preserves the same in-memory
+process. Then set the AMI tag to `true` with
+`aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true`
+and test a Spot desktop. Spot desktops created from an unverified image use
+interruption behavior `stop`.
 The baked `/home/ubuntu/.config/bridgectl/config.yaml` sets
 `persistence.db_path` to `/home/ubuntu/.config/bridgectl/sessions.db`.
 

@@ -808,20 +808,24 @@ desktopctl create --repo myorg/my-app --no-npm-github-scopes
 
 #### Native Spot hibernation
 
-Use the existing Spot flag with a hibernation-compatible desktop AMI:
+Use the existing Spot flag with a verified desktop AMI supplied by `--ami` or
+configured as the active AMI:
 
 ```bash
 desktopctl create --spot --instance-type m6i.xlarge --repo myorg/my-app
 ```
 
-The stack checks AWS's instance-type hibernation capability. Compatible Spot
+The stack requires `HibernationVerified=true` on the AMI and checks AWS's
+instance-type hibernation capability. Compatible Spot
 instances launch with hibernation enabled and a persistent Spot request whose
 interruption behavior is `hibernate`. AWS saves RAM to the encrypted root EBS
 volume when reclaiming capacity; no shutdown listener or CLI invocation is
 required. Unsupported instance types, Linux instances with 150 GiB RAM or more, and nested-virtualization desktops retain
 `stop` interruption behavior, which preserves EBS but loses running processes.
-The AMI must support hibernation, and the root volume must have enough free space
-for RAM plus normal desktop usage. Capability lookup failures abort provisioning.
+Freshly baked and untagged AMIs use `stop` until an operator verifies a live
+stop/start cycle preserves a running process, then sets that AMI tag to `true`.
+The root volume must have enough free space for RAM plus normal desktop usage.
+Capability lookup failures abort provisioning.
 
 AWS controls resumption after an AWS-initiated interruption. Only AWS can resume
 that instance when matching Spot capacity returns. A desktop hibernated by the

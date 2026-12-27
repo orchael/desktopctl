@@ -37,14 +37,15 @@ func (m *desktopMocks) NewResource(args pulumi.MockResourceArgs) (string, resour
 }
 func TestDesktopSpotHibernation(t *testing.T) {
 	tests := []struct {
-		memorySize                                    int
-		name, market                                  string
-		nested, supported, lookupError, wantHibernate bool
-		wantBehavior                                  string
-		wantLookups                                   int
+		memorySize                                              int
+		name, market                                            string
+		nested, supported, verified, lookupError, wantHibernate bool
+		wantBehavior                                            string
+		wantLookups                                             int
 	}{
-		{name: "supported spot", market: "spot", supported: true, memorySize: 16 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
-		{name: "below Linux RAM boundary", market: "spot", supported: true, memorySize: 149 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
+		{name: "supported spot", market: "spot", supported: true, verified: true, memorySize: 16 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
+		{name: "below Linux RAM boundary", market: "spot", supported: true, verified: true, memorySize: 149 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
+		{name: "unverified AMI", market: "spot", supported: true, memorySize: 16 * 1024, wantBehavior: "stop", wantLookups: 1},
 		{name: "Linux RAM boundary", market: "spot", supported: true, memorySize: 150 * 1024, wantBehavior: "stop", wantLookups: 1},
 		{name: "too much Linux RAM", market: "spot", supported: true, memorySize: 192 * 1024, wantBehavior: "stop", wantLookups: 1},
 		{name: "unsupported spot", market: "spot", wantBehavior: "stop", wantLookups: 1},
@@ -62,6 +63,7 @@ func TestDesktopSpotHibernation(t *testing.T) {
 				"aws:region": "us-east-1", "desktop:amiId": "ami-test", "desktop:userData": "#cloud-config",
 				"desktop:dnsEnabled": "false", "desktop:instanceType": "m6i.xlarge", "desktop:marketType": tt.market,
 				"desktop:nestedVirtualization": fmt.Sprint(tt.nested), "desktop:spotMaxPrice": "0.12",
+				"desktop:amiHibernationVerified": fmt.Sprint(tt.verified),
 			}
 			err := pulumi.RunErr(run, pulumi.WithMocks("desktop", "test", mocks), func(info *pulumi.RunInfo) { info.Config = config })
 			if tt.lookupError {

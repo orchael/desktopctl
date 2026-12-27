@@ -112,7 +112,7 @@ its own lifecycle and may survive desktop termination.
 | --- | --- |
 | FR-1.1 | The system must provide a CLI-first interface for creating, listing, inspecting, starting, stopping, and terminating desktops. |
 | FR-1.2 | Creating a desktop must provision a remote server and prepare it for browser-based desktop access and AI agent execution. |
-| FR-1.3 | Stopping a hibernation-enabled on-demand desktop must preserve disk and RAM. Spot and nested-virtualization desktops must power-stop, preserving EBS data but not RAM or running processes. |
+| FR-1.3 | Stopping a hibernation-enabled desktop must preserve disk and RAM. Unsupported Spot and nested-virtualization desktops power-stop, preserving EBS data but not RAM or running processes. |
 | FR-1.4 | Starting a previously hibernated desktop must restore access to the same persisted workspace with in-memory process state intact. |
 | FR-1.5 | Terminating a desktop must permanently destroy its compute resources and attached state. |
 | FR-1.6 | Fleet listing must hide terminated desktop records by default while allowing operators to include them explicitly. |
@@ -129,7 +129,7 @@ its own lifecycle and may survive desktop termination.
 | AC-1.2 | DynamoDB `lifecycle_state` is `ready` immediately after create completes | `TestFR1_StateReady` |
 | AC-1.3 | `desktopctl list --json` output includes the created desktop ID | `TestFR1_List` |
 | AC-1.4 | `desktopctl status <id> --json` returns all required fields: id, state, hostname, novnc_url, ssh_target, github_owner, instance_id, stack_name | `TestFR1_StatusFields` |
-| AC-1.5 | `desktopctl stop <id>` exits 0 and transitions `lifecycle_state` to `stopped`; it hibernates only when configured and power-stops Spot and nested-virtualization desktops | `TestFR7_01_Stop`, `TestShouldHibernate` |
+| AC-1.5 | `desktopctl stop <id>` exits 0 and transitions `lifecycle_state` to `stopped`; it hibernates only when EC2 reports hibernation configured | `TestFR7_01_Stop`, `TestShouldHibernate` |
 | AC-1.6 | `desktopctl start <id>` exits 0 and transitions `lifecycle_state` back to `ready` | `TestFR7_02_Start` |
 | AC-1.7 | After `desktopctl terminate <id>`, the desktop no longer appears in `list` output | TestMain cleanup |
 | AC-1.8 | `create` without `--github-owner` fails with a clear error message | `TestFR1_CreateRejectsWithoutOwner` |
@@ -256,7 +256,7 @@ its own lifecycle and may survive desktop termination.
 | FR-7.1 | EBS-backed filesystem state must persist across stop/start. RAM state persists only for desktops configured for EC2 hibernation. |
 | FR-7.2 | Installed tools, checked-out repositories, editor state, and agent workspace artifacts must remain available after restart unless explicitly deleted by the operator. |
 | FR-7.3 | Persistence semantics apply to normal desktop lifecycle operations, not to terminated desktops. |
-| FR-7.4 | Hibernation-capable on-demand desktops must launch with EC2 hibernation enabled and an encrypted root EBS volume. Spot and nested-virtualization desktops must disable hibernation. |
+| FR-7.4 | Hibernation-capable on-demand desktops and Spot desktops with a verified AMI, supported instance type, and less than 150 GiB RAM must launch with EC2 hibernation enabled and an encrypted root EBS volume. Nested-virtualization desktops must disable hibernation. |
 | FR-7.5 | The root EBS volume must default to 100 GiB for normal desktops and 200 GiB for mobile/AVD desktops to accommodate OS, applications, swap, and the in-memory RAM dump written during hibernation. Explicit CLI and configuration volume sizes override these defaults. |
 | FR-7.6 | An operator may resize an existing on-demand desktop to a different EC2 instance type while preserving its root EBS volume and fleet identity. |
 | FR-7.7 | Resize operations must power-stop the instance before changing instance type; RAM hibernation state is not preserved during resize. |
@@ -275,7 +275,7 @@ its own lifecycle and may survive desktop termination.
 | AC-7.1 | After `stop` + `start`, each cloned repo is still present under `/workspace/<repo-name>` | `TestFR7_03_WorkspacePersists` |
 | AC-7.2 | After `stop` + `start`, all base toolchain commands (`git`, `docker`, `nvim`, `tmux`) remain on PATH | `TestFR7_04_ToolsPersist` |
 | AC-7.3 | After `stop`, `lifecycle_state` is `stopped`; after `start`, it is `ready` | `TestFR7_01_Stop`, `TestFR7_02_Start` |
-| AC-7.4 | The root EBS volume is encrypted; hibernation is configured at launch only for supported on-demand desktops | Infrastructure review |
+| AC-7.4 | The root EBS volume is encrypted; Spot hibernation requires an AMI tagged `HibernationVerified=true` and an eligible instance type | Infrastructure review and live stop/start test |
 | AC-7.5 | Normal desktops default to 100 GiB and mobile/AVD desktops to 200 GiB; `--volume-size` overrides `desktop.volume_size`, which overrides the defaults | `TestDefaultVolumeSizes`, `TestResolveVolumeSize`; manual CLI verification |
 | AC-7.6 | `desktopctl resize --help` exits 0 and describes `--instance-type` | Unit/smoke help verification |
 | AC-7.7 | Resize validation rejects empty, unchanged, Spot, and nested-virtualization-incompatible target instance types | Unit tests |
@@ -516,7 +516,7 @@ The following items are likely to cause implementation churn or security gaps if
 
 The PRD requires persistent desktops, but persistence must be defined at the infrastructure layer.
 The default architecture treats the EC2 instance plus its root EBS volume as the persisted desktop
-unit. Stop hibernates a supported on-demand instance, saving RAM to the encrypted root volume; start resumes it. Spot and nested-virtualization instances power-stop and start with fresh process state.
+unit. Stop hibernates a configured instance, saving RAM to the encrypted root volume; start resumes it. Spot instances without a verified AMI and nested-virtualization instances power-stop and start with fresh process state.
 Terminate destroys the instance and volume unless snapshot support is explicitly added later.
 For an EFS desktop, `park` also destroys that instance and volume but retains the logical
 desktop record in `parked` and keeps the workspace claim. `unpark` recreates compute from
@@ -524,7 +524,7 @@ the saved launch settings and remounts `/workspace`. It has the startup time of 
 instance, unlike `start`, and does not recover RAM, the home directory, packages installed
 after the AMI was built, or other files outside `/workspace`.
 
-EC2 hibernation requires two immutable launch-time settings: `Hibernation: true` and an encrypted root EBS volume. These cannot be enabled on existing instances. The desktop Pulumi stack enables hibernation only for supported on-demand instances; Spot and nested-virtualization instances use normal stops. Operators must recreate eligible existing desktops to gain hibernation support.
+EC2 hibernation requires two immutable launch-time settings: `Hibernation: true` and an encrypted root EBS volume. These cannot be enabled on existing instances. The desktop Pulumi stack enables Spot hibernation only for AMIs verified by a live test and tagged `HibernationVerified=true`, eligible instance types, and Linux instances with less than 150 GiB RAM. Nested-virtualization instances use normal stops. Operators must recreate eligible existing desktops to gain hibernation support.
 
 EFS workspace mode deliberately splits workspace persistence from desktop compute persistence. In
 that mode, `/workspace` is backed by a separately managed EFS file system access point or directory,

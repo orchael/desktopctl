@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/orchael/desktopctl/internal/awsx"
 	appconfig "github.com/orchael/desktopctl/internal/config"
 	"github.com/orchael/desktopctl/internal/desktop"
 	"github.com/orchael/desktopctl/internal/pulumi"
@@ -302,6 +304,47 @@ func TestService_CreateDesktop_Success(t *testing.T) {
 	}
 	if result.Desktop.OrganizationID != testOrganizationID {
 		t.Errorf("OrganizationID = %q, want %q", result.Desktop.OrganizationID, testOrganizationID)
+	}
+}
+
+func TestService_CreateDesktop_SpotAMIValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, tagValue string
+		want           string
+	}{
+		{name: "verified", tagValue: "true", want: "true"},
+		{name: "unverified", tagValue: "false", want: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkedAMI := false
+			runner := &mockPulumiRunner{upFn: func(ref *pulumi.StackRef, cfg pulumi.StackConfig) (map[string]string, error) {
+				if cfg["amiHibernationVerified"] != tc.want {
+					t.Fatalf("amiHibernationVerified = %v, want %s", cfg["amiHibernationVerified"], tc.want)
+				}
+				return map[string]string{
+					"instanceId": "i-mock001",
+					"hostname":   ref.StackName + ".desktops.orchael.dev",
+					"novncUrl":   "https://" + ref.StackName + ".desktops.orchael.dev:8443/novnc/vnc.html",
+					"sshTarget":  "ubuntu@" + ref.StackName + ".desktops.orchael.dev",
+				}, nil
+			}}
+			svc := newServiceWithRunner(lifecycleTestConfig(), store.NewInMemoryStore(), runner)
+			svc.describeAMI = func(_ context.Context, _ aws.Config, id string) (*awsx.AMIInfo, error) {
+				checkedAMI = true
+				if id != "ami-test" {
+					t.Fatalf("described AMI %q, want ami-test", id)
+				}
+				return &awsx.AMIInfo{Tags: map[string]string{"HibernationVerified": tc.tagValue}}, nil
+			}
+			if _, err := svc.CreateDesktop(context.Background(), testOrganizationID, &CreateDesktopRequest{
+				Owner: "orchael", AMIID: "ami-test", MarketType: "spot",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !checkedAMI {
+				t.Fatal("Spot AMI was not inspected")
+			}
+		})
 	}
 }
 
