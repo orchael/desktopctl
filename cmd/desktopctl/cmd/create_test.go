@@ -134,6 +134,19 @@ func TestRequireAvailableCreateAMI(t *testing.T) {
 	}
 }
 
+func TestBridgePackageVersionForAMI(t *testing.T) {
+	oldImage := &awsx.AMIInfo{Tags: map[string]string{"BridgeVersion": "v1.8.0"}}
+	if got := bridgePackageVersionForAMI(oldImage, ""); got != "1.8.0" {
+		t.Fatalf("old AMI version = %q, want 1.8.0", got)
+	}
+	if got := bridgePackageVersionForAMI(oldImage, "1.13.2"); got != "1.13.2" {
+		t.Fatalf("execution binding version = %q, want 1.13.2", got)
+	}
+	if got := bridgePackageVersionForAMI(nil, ""); got != "1.13.2" {
+		t.Fatalf("default version = %q, want 1.13.2", got)
+	}
+}
+
 func TestCreateBootstrapSecretsRenderSeparateSources(t *testing.T) {
 	const agentPath = "/desktopctl/acme/agents"
 	const desktopPath = "/application/local"

@@ -517,25 +517,23 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	if amiID == "" {
 		return fmt.Errorf("no AMI configured for region %s: set desktop.public_ami_owner, run `desktopctl ami build`, or supply --ami", cfg.AWS.Region)
 	}
+	awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
+	if err != nil {
+		return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
+	}
 	var amiInfo *awsx.AMIInfo
-	if !createPreview || createSpot {
-		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
+	if executionLaunch {
+		amiInfo, err = awsx.DescribeAMI(ctx, awsCfg, amiID)
 		if err != nil {
-			return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
+			return err
 		}
-		if executionLaunch {
-			amiInfo, err = awsx.DescribeAMI(ctx, awsCfg, amiID)
-			if err != nil {
-				return err
-			}
-			if err := executionBinding.verifyAMI(amiInfo); err != nil {
-				return err
-			}
-		} else {
-			amiInfo, err = requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI)
-			if err != nil {
-				return err
-			}
+		if err := executionBinding.verifyAMI(amiInfo); err != nil {
+			return err
+		}
+	} else {
+		amiInfo, err = requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -783,6 +781,10 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	bridgePackageVersion := strings.TrimPrefix(provision.BridgectlVersion, "v")
+	if !createBootstrapPackages {
+		bridgePackageVersion = bridgePackageVersionForAMI(amiInfo, executionBinding.BridgeVersion)
+	}
 	bootCfg := &provision.BootstrapConfig{
 		DesktopID:                  desktopID,
 		Hostname:                   hostname,
@@ -811,7 +813,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		WorkspaceMode:              createWorkspaceMode,
 		WorkspaceName:              createWorkspaceName,
 		PackagesPreInstalled:       amiID != "" && !createBootstrapPackages,
-		BridgePackageVersion:       executionBinding.BridgeVersion,
+		BridgePackageVersion:       bridgePackageVersion,
 		NoDNS:                      createNoDNS,
 		SSHPublicKey:               sshPubKey,
 		GitUserName:                cfg.GitHub.GitUserName,
@@ -1186,6 +1188,19 @@ func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, re
 		return nil, fmt.Errorf("AMI %s in %s is %s, expected available; check --ami or omit it to use the active AMI", amiID, region, state)
 	}
 	return info, nil
+}
+
+func bridgePackageVersionForAMI(info *awsx.AMIInfo, executionVersion string) string {
+	// A pre-baked AMI must keep its own package pin across later CLI upgrades.
+	if executionVersion != "" {
+		return executionVersion
+	}
+	if info != nil {
+		if version := strings.TrimPrefix(info.Tags["BridgeVersion"], "v"); version != "" {
+			return version
+		}
+	}
+	return strings.TrimPrefix(provision.BridgectlVersion, "v")
 }
 
 type createRepositoryAccess interface {

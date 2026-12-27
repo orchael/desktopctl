@@ -20,8 +20,9 @@ uv_version        = "0.12.3"
 ```
 
 Keep the bridge pin in sync with `BridgectlVersion` in `internal/provision/cloudinit.go`.
-Rebuild the CLI and AMI together; cloud-init reports a version mismatch for a pre-baked
-image with a different installed package. This does not upgrade existing desktops.
+Rebuild the CLI and AMI together. New desktops use the selected AMI's `BridgeVersion`
+tag for boot-time validation; saved restore specifications keep their original package
+expectation when the CLI is upgraded. This does not upgrade existing desktops.
 
 The Packer build starts from the latest public `novnc-desktop-ubuntu-24.04-elementary-*` AMI in
 each requested region. The resulting image adds Docker, GitHub CLI, Python, Go, uv, Homebrew,

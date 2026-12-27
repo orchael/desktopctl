@@ -312,6 +312,42 @@ func TestRestoreRegeneratesCurrentSecretPaths(t *testing.T) {
 	}
 }
 
+func TestRestoreKeepsPreinstalledBridgeVersionFromSavedUserData(t *testing.T) {
+	d, _ := parkedFixture()
+	boot := &provision.BootstrapConfig{
+		DesktopID: d.DesktopID, GitHubOwner: "orchael", WorkspaceMode: workspaceModeEFS,
+		WorkspaceName: d.WorkspaceName, EFSFileSystemID: "fs-1", EFSAccessPointID: "fsap-1",
+		WorkspacePath: "/workspace", PackagesPreInstalled: true, BridgePackageVersion: "1.8.0",
+	}
+	oldUserData, err := provision.RenderCloudInit(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := gzipBase64UserData(oldUserData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot.BridgePackageVersion = "" // Version 1 records created before the pin was saved.
+	raw, err := json.Marshal(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{
+		"amiId": "ami-original", "workspaceEFSAccessPointId": "fsap-1", "userDataBase64": encoded,
+	}}
+	config, err := restoreStackConfig(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := decodedUserData(config["userDataBase64"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(restored, `EXPECTED_BRIDGE_VERSION="1.8.0"`) || strings.Contains(restored, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+		t.Fatal("restore changed the package expectation for the saved AMI")
+	}
+}
+
 func TestRestoreAndStatusUsePersistedAgentSourceAfterSwitch(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		for _, agentPath := range []string{"/new-agent", ""} {
