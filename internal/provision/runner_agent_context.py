@@ -80,7 +80,7 @@ def briefing(workspace: str, profile: str) -> str:
         f"- Agent workspaces are under `{workspace}/<repository>`. Work from the selected repository and follow its project instructions.",
         "- Bridgectl runs provider CLIs from `/opt/bridgectl/node_modules`; the provider runtime is managed by the desktop image.",
         "- Native Codex uses `~/.codex`; bridgectl Codex uses `~/.config/bridgectl/codex-home`. Settings or MCP registrations in one home do not automatically reach the other.",
-        "- Pilot MCP is registered with all its tools approved for Claude and both Codex homes. Use its tools for browser and desktop interaction.",
+        "- Pilot MCP is registered with all its tools approved for Claude and both Codex homes. Use its tools for browser and desktop interaction. Stop its browser when finished so another session can use the shared browser profile.",
         ("- Check runner readiness with `sudo /usr/local/bin/desktopctl-doctor`. "
          if shutil.which("desktopctl-doctor") else "- The image's `desktopctl-doctor` command is unavailable on this runner. ")
         + "If an advertised tool fails, check its local configuration before changing the runtime.",
