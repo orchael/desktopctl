@@ -603,7 +603,7 @@ go_version              = "1.26.0"
 uv_version              = "0.12.3"
 ```
 
-Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.13.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `BridgeVersion` tag as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
+Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.13.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
 
 The AMI also bakes Playwright `1.63.0` and its matching Chromium and headless browser into `/opt/desktopctl/playwright-browsers`. `PLAYWRIGHT_BROWSERS_PATH` is set for desktop logins and systemd services; project tests still use their own `@playwright/test` dependency. To reuse the baked browser without downloads, pin the project to the same Playwright version and run its normal test command. A different Playwright version may require a different browser revision; install that revision into a project-specific path or update the AMI pin and rebuild. The Packer bake launches headless Chromium as `ubuntu`, and a fresh desktop should be checked with a minimal project-local test using `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and network access disabled. Existing desktops need replacement with the new AMI. GitHub-hosted CI continues installing Chromium separately.
 
@@ -815,7 +815,8 @@ configured as the active AMI:
 desktopctl create --spot --instance-type m6i.xlarge --repo myorg/my-app
 ```
 
-The stack requires `HibernationVerified=true` on the AMI and checks AWS's
+The stack requires `ec2:SharedTag/HibernationVerified=true` on the AMI
+(or the ordinary `HibernationVerified=true` tag in the owning account) and checks AWS's
 instance-type hibernation capability. Compatible Spot
 instances launch with hibernation enabled and a persistent Spot request whose
 interruption behavior is `hibernate`. AWS saves RAM to the encrypted root EBS
@@ -823,7 +824,7 @@ volume when reclaiming capacity; no shutdown listener or CLI invocation is
 required. Unsupported instance types, Linux instances with 150 GiB RAM or more, and nested-virtualization desktops retain
 `stop` interruption behavior, which preserves EBS but loses running processes.
 Freshly baked and untagged AMIs use `stop` until an operator verifies a live
-stop/start cycle preserves a running process, then sets that AMI tag to `true`.
+stop/start cycle preserves a running process, then sets both AMI tags to `true`.
 The root volume must have enough free space for RAM plus normal desktop usage.
 Capability lookup failures abort provisioning.
 

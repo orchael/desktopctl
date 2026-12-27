@@ -12,6 +12,8 @@ func TestAMIHibernationVerified(t *testing.T) {
 		{name: "untagged", info: &AMIInfo{}},
 		{name: "unverified", info: &AMIInfo{Tags: map[string]string{"HibernationVerified": "false"}}},
 		{name: "exact verified tag", info: &AMIInfo{Tags: map[string]string{"HibernationVerified": "true"}}, want: true},
+		{name: "recipient shared tag", info: &AMIInfo{Tags: map[string]string{"ec2:SharedTag/HibernationVerified": "true"}}, want: true},
+		{name: "shared tag takes precedence", info: &AMIInfo{Tags: map[string]string{"HibernationVerified": "true", "ec2:SharedTag/HibernationVerified": "false"}}},
 		{name: "ambiguous value", info: &AMIInfo{Tags: map[string]string{"HibernationVerified": "TRUE"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

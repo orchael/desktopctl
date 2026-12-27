@@ -67,6 +67,7 @@ var (
 	createWorkspaceName          string
 	createEnv                    string
 	createAMI                    string
+	createBridgePackageVersion   string
 	createVolumeSize             int
 	createSwapSize               int
 	createAVDs                   []string
@@ -124,6 +125,7 @@ func init() {
 	createCmd.Flags().StringVar(&createWorkspaceName, "workspace-name", "", "existing retained EFS workspace to mount at /workspace")
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
 	createCmd.Flags().StringVar(&createAMI, "ami", "", "override active AMI ID for this region (optional)")
+	createCmd.Flags().StringVar(&createBridgePackageVersion, "bridge-package-version", "", "exact bridgectl Debian package version when a selected AMI has no visible BridgeVersion tag")
 	createCmd.Flags().IntVar(&createVolumeSize, "volume-size", 0, "root EBS volume size in GiB (default: "+fmt.Sprintf("%d", config.DefaultVolumeSize)+" for normal desktops, "+fmt.Sprintf("%d", config.DefaultMobileVolumeSize)+" for mobile/AVD; overridden by desktop.volume_size in config)")
 	createCmd.Flags().IntVar(&createSwapSize, "swap-size", 0, "swap file size in GiB (default: min(instance memory, 16); 0 = auto; -1 = disable)")
 	createCmd.Flags().StringArrayVar(&createAVDs, "avd", nil, "Android Virtual Device to create at boot: name:image[:device] (repeatable; quote the value to protect semicolons, e.g. --avd 'flutter_dev:system-images;android-35;google_apis;x86_64:pixel_6')")
@@ -783,7 +785,12 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 	bridgePackageVersion := strings.TrimPrefix(provision.BridgectlVersion, "v")
 	if !createBootstrapPackages {
-		bridgePackageVersion = bridgePackageVersionForAMI(amiInfo, executionBinding.BridgeVersion)
+		bridgePackageVersion, err = bridgePackageVersionForAMI(amiInfo, executionBinding.BridgeVersion, createBridgePackageVersion)
+		if err != nil {
+			return err
+		}
+	} else if createBridgePackageVersion != "" {
+		bridgePackageVersion = strings.TrimPrefix(createBridgePackageVersion, "v")
 	}
 	bootCfg := &provision.BootstrapConfig{
 		DesktopID:                  desktopID,
@@ -1190,17 +1197,18 @@ func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, re
 	return info, nil
 }
 
-func bridgePackageVersionForAMI(info *awsx.AMIInfo, executionVersion string) string {
+func bridgePackageVersionForAMI(info *awsx.AMIInfo, executionVersion, override string) (string, error) {
 	// A pre-baked AMI must keep its own package pin across later CLI upgrades.
 	if executionVersion != "" {
-		return executionVersion
+		return executionVersion, nil
 	}
-	if info != nil {
-		if version := strings.TrimPrefix(info.Tags["BridgeVersion"], "v"); version != "" {
-			return version
-		}
+	if override != "" {
+		return strings.TrimPrefix(override, "v"), nil
 	}
-	return strings.TrimPrefix(provision.BridgectlVersion, "v")
+	if version := strings.TrimPrefix(awsx.AMIMetadataTag(info, "BridgeVersion"), "v"); version != "" {
+		return version, nil
+	}
+	return "", fmt.Errorf("AMI has no visible BridgeVersion tag; supply the installed bridgectl package version with --bridge-package-version")
 }
 
 type createRepositoryAccess interface {

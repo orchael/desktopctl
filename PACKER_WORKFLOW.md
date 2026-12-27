@@ -20,9 +20,12 @@ uv_version        = "0.12.3"
 ```
 
 Keep the bridge pin in sync with `BridgectlVersion` in `internal/provision/cloudinit.go`.
-Rebuild the CLI and AMI together. New desktops use the selected AMI's `BridgeVersion`
-tag for boot-time validation; saved restore specifications keep their original package
+Rebuild the CLI and AMI together. New desktops use the selected AMI's
+`ec2:SharedTag/BridgeVersion` tag (or the ordinary `BridgeVersion` tag for
+older images owned by this account) for boot-time validation; saved restore specifications keep their original package
 expectation when the CLI is upgraded. This does not upgrade existing desktops.
+For an older shared AMI without a visible version tag, pass its installed
+bridgectl Debian package version with `--bridge-package-version`.
 
 The Packer build starts from the latest public `novnc-desktop-ubuntu-24.04-elementary-*` AMI in
 each requested region. The resulting image adds Docker, GitHub CLI, Python, Go, uv, Homebrew,
@@ -31,10 +34,11 @@ Bilge and Ballast from checksum-verified release archives.
 For a hibernation-capable private image, pass a compatible Ubuntu 22.04 Elementary
 noVNC AMI with `--base-ami`. The bake defaults to an `m6i.2xlarge` builder; set
 `build_instance_type` in the Packer variables file to override it.
-Packer tags new images `HibernationVerified=false`. First launch an on-demand
+Packer tags new images `HibernationVerified=false` and
+`ec2:SharedTag/HibernationVerified=false`. First launch an on-demand
 desktop from the image and confirm a live stop/start preserves the same in-memory
-process. Then set the AMI tag to `true` with
-`aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true`
+process. Then set both AMI tags to `true` with
+`aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true Key=ec2:SharedTag/HibernationVerified,Value=true`
 and test a Spot desktop. Spot desktops created from an unverified image use
 interruption behavior `stop`.
 The baked `/home/ubuntu/.config/bridgectl/config.yaml` sets

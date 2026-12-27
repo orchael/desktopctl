@@ -244,7 +244,19 @@ type AMIInfo struct {
 // Untagged and newly baked images must use Spot stop behavior until a live
 // hibernation/resume test has confirmed guest process preservation.
 func AMIHibernationVerified(info *AMIInfo) bool {
-	return info != nil && info.Tags["HibernationVerified"] == "true"
+	return AMIMetadataTag(info, "HibernationVerified") == "true"
+}
+
+// AMIMetadataTag prefers the owner-published tag that is visible to recipient
+// accounts. Ordinary AMI tags are only visible to their owning account.
+func AMIMetadataTag(info *AMIInfo, key string) string {
+	if info == nil {
+		return ""
+	}
+	if shared, ok := info.Tags["ec2:SharedTag/"+key]; ok {
+		return shared
+	}
+	return info.Tags[key]
 }
 
 // DescribeAMI returns metadata for the given AMI ID.
