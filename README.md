@@ -811,7 +811,7 @@ desktopctl create --repo myorg/my-app --no-npm-github-scopes
 Use the existing Spot flag with a hibernation-compatible desktop AMI:
 
 ```bash
-ai-desktops create --spot --instance-type m6i.xlarge --repo myorg/my-app
+desktopctl create --spot --instance-type m6i.xlarge --repo myorg/my-app
 ```
 
 The stack checks AWS's instance-type hibernation capability. Compatible Spot

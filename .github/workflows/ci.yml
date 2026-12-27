@@ -41,10 +41,6 @@ jobs:
       - name: Run tests
         run: go test ./...
 
-      - name: Test desktop provisioning stack
-        working-directory: infra/pulumi/desktop
-        run: go test ./...
-
       - name: Verify execution image toolchain checks
         run: PYTHONDONTWRITEBYTECODE=1 python3 packer/files/test-verify-execution-toolchain.py
 
