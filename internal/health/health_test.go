@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,6 +92,21 @@ func TestInterpretBootstrapStatus(t *testing.T) {
 				t.Fatalf("interpretBootstrapStatus() = %#v, want status %q message %q", got, tt.wantStatus, tt.wantText)
 			}
 		})
+	}
+}
+
+func TestRequiredBootstrapResultBlocksFailureAndIncompleteBootstrap(t *testing.T) {
+	for _, raw := range []string{
+		`{"state":"failed","started_at":"2026-09-13T10:00:00Z","finished_at":"2026-09-13T10:02:00Z","exit_code":17}`,
+		`{"state":"running","started_at":"2026-09-13T10:00:00Z"}`,
+		`{`,
+	} {
+		if got := requiredBootstrapResult(interpretBootstrapStatus([]byte(raw))); got.Status != StatusFail {
+			t.Fatalf("bootstrap %s should block readiness: %+v", raw, got)
+		}
+	}
+	if got := requiredBootstrapResult(interpretBootstrapStatus([]byte(`{"state":"missing"}`))); got.Status != StatusWarning {
+		t.Fatalf("legacy artifact fallback: %+v", got)
 	}
 }
 
@@ -264,6 +280,21 @@ func TestSSHChecker_skippedWhenNoKey(t *testing.T) {
 	}
 }
 
+func TestRestoreSSHCheckersUseInstanceHostKeyAlias(t *testing.T) {
+	checkers := []Checker{
+		NewSSHChecker("required", "desktop.example.test", 22, "ubuntu", "key", "true", time.Second),
+		NewBootstrapStatusChecker("desktop.example.test", 22, "ubuntu", "key", time.Second),
+		NewSSHOptionalChecker("optional", "desktop.example.test", 22, "ubuntu", "key", "true", "skip", "true", time.Second),
+	}
+	UseSSHHostKeyAlias(checkers, "i-replacement")
+	if checkers[0].(*SSHChecker).hostKeyAlias != "i-replacement" || checkers[1].(*BootstrapStatusChecker).hostKeyAlias != "i-replacement" || checkers[2].(*SSHOptionalChecker).hostKeyAlias != "i-replacement" {
+		t.Fatal("one or more SSH checkers still use the old hostname host-key identity")
+	}
+	if got := sshHostKeyAliasArgs("i-replacement"); len(got) != 2 || got[1] != "HostKeyAlias=i-replacement" {
+		t.Fatalf("wrong host-key alias arguments: %v", got)
+	}
+}
+
 func TestSSHOptionalChecker_skippedWhenNoKey(t *testing.T) {
 	c := NewSSHOptionalChecker("swap-active", "host", 22, "ubuntu", "",
 		"test -f /swapfile", "no swap configured",
@@ -332,10 +363,36 @@ func TestSystemCheckers_includesSwapAndCloudWatch(t *testing.T) {
 	for _, c := range checkers {
 		names[c.Name()] = true
 	}
-	for _, want := range []string{"swap-active", "cloudwatch-agent-active"} {
+	for _, want := range []string{"swap-active", "cloudwatch-agent-active", "root-disk-space"} {
 		if !names[want] {
 			t.Errorf("SystemCheckers missing %q", want)
 		}
+	}
+}
+
+func TestRootDiskSpaceCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		wantPass     bool
+	}{
+		{"below threshold", "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 100 84 16 84%% /\\n'", true},
+		{"at threshold", "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 100 85 15 85%% /\\n'", false},
+		{"no data", "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'", false},
+		{"malformed data", "printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 100 85 15 unknown /\\n'", false},
+		{"df failure", "exit 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "df"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", rootDiskSpaceCommand)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+			err := cmd.Run()
+			if (err == nil) != tc.wantPass {
+				t.Fatalf("command pass = %t, want %t (err %v)", err == nil, tc.wantPass, err)
+			}
+		})
 	}
 }
 
@@ -469,6 +526,48 @@ func TestBridgectlCheckers_returnsExpectedChecks(t *testing.T) {
 	if !checkerCommandContains(checkers, "bridgectl-codex-update-disabled", `check_for_update_on_startup`) {
 		t.Error("bridgectl-codex-update-disabled should inspect the Codex home TOML setting")
 	}
+	if !checkerCommandContains(checkers, "bridgectl-service-active", `bridgectl server status`) {
+		t.Error("bridgectl-service-active should diagnose an unmanaged server when the user service is inactive")
+	}
+}
+
+func TestBridgectlServiceActiveScript(t *testing.T) {
+	for _, tc := range []struct {
+		name, serviceExit, serverStatus string
+		wantExit                        int
+		wantText                        string
+	}{
+		{"managed service active", "0", "Server: running", 0, ""},
+		{"direct server with inactive service", "1", "Server: running", 1, "or bridgectl server stop on older releases"},
+		{"no server", "1", "Server: not running", 1, "bridgectl.service is inactive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{
+				"systemctl": "#!/bin/sh\nexit " + tc.serviceExit + "\n",
+				"bridgectl": "#!/bin/sh\nprintf '%s\\n' '" + tc.serverStatus + "'\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("sh", "-c", bridgectlServiceActiveScript)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
+			out, err := cmd.CombinedOutput()
+			if tc.wantExit == 0 && err != nil {
+				t.Fatalf("active service failed: %v: %s", err, out)
+			}
+			if tc.wantExit != 0 {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.wantExit {
+					t.Fatalf("exit = %v; want %d; output: %s", err, tc.wantExit, out)
+				}
+			}
+			if !strings.Contains(string(out), tc.wantText) {
+				t.Fatalf("output = %q; want %q", out, tc.wantText)
+			}
+		})
+	}
 }
 
 func TestBridgectlCheckers_allSkippedWithNoKey(t *testing.T) {
@@ -552,6 +651,18 @@ func TestAVDCheckers_nilWhenEmpty(t *testing.T) {
 	checkers := AVDCheckers("d-001.desktops.orchael.dev", 22, "ubuntu", "", nil)
 	if checkers != nil {
 		t.Errorf("expected nil for empty AVD names, got %d checkers", len(checkers))
+	}
+}
+
+func TestAVDRestoreCheckersAreRequired(t *testing.T) {
+	checkers := AVDRequiredCheckers("desktop.example.test", 22, "ubuntu", "key", []string{"pixel_7_phone", "pixel_tablet"})
+	if len(checkers) != 3 {
+		t.Fatalf("got %d AVD restore checks", len(checkers))
+	}
+	for _, checker := range checkers {
+		if _, ok := checker.(*SSHChecker); !ok {
+			t.Fatalf("AVD restore check %q could skip a missing SDK", checker.Name())
+		}
 	}
 }
 

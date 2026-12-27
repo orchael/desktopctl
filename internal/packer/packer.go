@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/orchael/desktopctl/internal/version"
 )
 
 // packerEnv returns os.Environ() with LANG and LC_ALL set to en_US.UTF-8 when
@@ -102,6 +104,36 @@ func RegionAMIs(m *Manifest) map[string]string {
 	return result
 }
 
+// ValidateExecutionCandidate checks the manifest from the current Packer run.
+func ValidateExecutionCandidate(manifest *Manifest, candidate ExecutionCandidate) error {
+	valid := false
+	for _, build := range manifest.Builds {
+		if build.PackerRunUUID != manifest.LastRunUUID || build.ArtifactID == "" {
+			continue
+		}
+		if build.CustomData["execution_profile"] != "execution-v1" ||
+			build.CustomData["execution_binary_sha256"] != candidate.SHA256 ||
+			build.CustomData["execution_binary_revision"] != candidate.Revision ||
+			build.CustomData["execution_bridge_package_sha256"] != candidate.Bridge.PackageSHA ||
+			build.CustomData["execution_bridge_binary_sha256"] != candidate.Bridge.BinarySHA ||
+			build.CustomData["execution_bridge_revision"] != candidate.Bridge.Revision ||
+			build.CustomData["bridge_version"] != candidate.Bridge.Version {
+			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed binary")
+		}
+		if candidate.Web.Package != "" &&
+			(build.CustomData["execution_web_package_sha256"] != candidate.Web.PackageSHA ||
+				build.CustomData["execution_web_lockfile_sha256"] != candidate.Web.LockfileSHA ||
+				build.CustomData["execution_web_revision"] != candidate.Web.Revision) {
+			return fmt.Errorf("execution-v1 AMI manifest does not match the reviewed desktop-web inputs")
+		}
+		valid = true
+	}
+	if !valid {
+		return fmt.Errorf("execution-v1 AMI manifest is missing a current build")
+	}
+	return nil
+}
+
 // ParseVarsFile reads a .pkrvars.hcl file and returns a map of string values.
 // Only simple string assignments of the form  key = "value"  are extracted;
 // other HCL constructs are silently ignored.
@@ -147,14 +179,41 @@ func Init(ctx context.Context, packerDir string, w io.Writer) error {
 	return nil
 }
 
+// ExecutionCandidate pins the isolated bootstrap binary supplied by the reviewed build.
+type ExecutionCandidate struct {
+	BinaryPath string
+	SHA256     string
+	Revision   string
+	Bridge     ExecutionBridge
+	Web        ExecutionWeb
+}
+
+// ExecutionBridge identifies a reviewed package and its installed executable.
+type ExecutionBridge struct {
+	Package, PackageSHA, BinarySHA, Revision, Version string
+}
+
+// ExecutionWeb identifies the reviewed locally packed application and runtime lockfile.
+type ExecutionWeb struct {
+	Package, PackageSHA   string
+	Lockfile, LockfileSHA string
+	Revision              string
+}
+
 // Run executes packer build in the given directory.
 // baseAMI is always required; the caller must resolve it before invoking Run.
-// cliVersion is the ai-desktops CLI version baked into the AMI tag.
+// awsProfile is passed to the Amazon builder so it uses the CLI-selected account.
+// copyRegions receive copies of the primary region's completed AMI.
+// cliVersion is the desktopctl CLI version baked into the AMI tag.
 // desktopWebVersion is the @orchael/desktopctl npm package version to install.
 // novncDesktopVersion is the version string extracted from the base novnc-desktop AMI name.
 // subnetID is the subnet for the Packer build instance; pass "" to rely on the default VPC.
 // public controls whether the built AMI has public launch permissions.
-func Run(ctx context.Context, packerDir string, varsFile string, region string, baseAMI string, cliVersion string, desktopWebVersion string, novncDesktopVersion string, subnetID string, public bool, w io.Writer) error {
+func Run(ctx context.Context, packerDir string, varsFile string, region string, awsProfile string, copyRegions []string, baseAMI string, cliVersion string, desktopWebVersion string, novncDesktopVersion string, subnetID string, public bool, w io.Writer, candidate ExecutionCandidate) error {
+	major, err := version.Major(cliVersion)
+	if err != nil {
+		return err
+	}
 	args := []string{"build"}
 	if varsFile != "" {
 		args = append(args, "-var-file="+varsFile)
@@ -162,10 +221,18 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	if region != "" {
 		args = append(args, "-var", "aws_region="+region)
 	}
+	args = append(args, "-var", "aws_profile="+awsProfile)
+	regionsJSON, err := json.Marshal(append([]string{}, copyRegions...))
+	if err != nil {
+		return fmt.Errorf("encode AMI copy regions: %w", err)
+	}
+	args = append(args, "-var", "ami_regions="+string(regionsJSON))
 	// Always override source_ami via -var so the vars file value cannot
 	// accidentally trigger a stale lookup.
 	args = append(args, "-var", "source_ami="+baseAMI)
-	args = append(args, "-var", "ai_desktops_version="+cliVersion)
+	args = append(args, "-var", "desktopctl_version="+cliVersion)
+	args = append(args, "-var", "desktopctl_major="+major)
+	args = append(args, "-var", "build_date="+time.Now().UTC().Format("20060102"))
 	args = append(args, "-var", "desktop_web_version="+desktopWebVersion)
 	args = append(args, "-var", "novnc_desktop_version="+novncDesktopVersion)
 	if subnetID != "" {
@@ -174,11 +241,36 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	if public {
 		args = append(args, "-var", "ami_public=true")
 	}
+	// Override both variables even for standard builds so a vars file cannot
+	// put an execution image on the ordinary active-AMI path.
+	args = append(args, "-var", "execution_binary="+candidate.BinaryPath,
+		"-var", "execution_binary_sha256="+candidate.SHA256,
+		"-var", "execution_binary_revision="+candidate.Revision,
+		"-var", "execution_bridge_package="+candidate.Bridge.Package,
+		"-var", "execution_bridge_package_sha256="+candidate.Bridge.PackageSHA,
+		"-var", "execution_bridge_binary_sha256="+candidate.Bridge.BinarySHA,
+		"-var", "execution_bridge_revision="+candidate.Bridge.Revision,
+		"-var", "execution_bridge_version="+candidate.Bridge.Version,
+		"-var", "execution_web_package="+candidate.Web.Package,
+		"-var", "execution_web_package_sha256="+candidate.Web.PackageSHA,
+		"-var", "execution_web_lockfile="+candidate.Web.Lockfile,
+		"-var", "execution_web_lockfile_sha256="+candidate.Web.LockfileSHA,
+		"-var", "execution_web_revision="+candidate.Web.Revision)
 	args = append(args, ".")
 
 	cmd := exec.CommandContext(ctx, "packer", args...)
 	cmd.Dir = packerDir
 	cmd.Env = packerEnv()
+	if candidate.Web.Package != "" {
+		// Do not expose an inherited package credential to the local artifact build.
+		filtered := cmd.Env[:0]
+		for _, variable := range cmd.Env {
+			if !strings.HasPrefix(variable, "GITHUB_NPM_TOKEN=") && !strings.HasPrefix(variable, "PKR_VAR_github_npm_token=") {
+				filtered = append(filtered, variable)
+			}
+		}
+		cmd.Env = filtered
+	}
 
 	logPath := PackerBuildLogPath(packerDir, region, time.Now().UTC())
 	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"text/template"
 
@@ -14,49 +15,68 @@ import (
 //go:embed codex_home_config.py
 var codexHomeConfigScript string
 
+//go:embed pilot_mcp_setup.py
+var pilotMCPSetupScript string
+
+//go:embed pilot_display_detect.sh
+var pilotDisplayDetectScript string
+
+//go:embed public_novnc_tls.sh
+var publicNoVNCTLSScript string
+
+//go:embed bridge_enroll.py
+var bridgeEnrollScript string
+
+//go:embed runner_agent_context.py
+var runnerAgentContextScript string
+
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
-	BridgectlVersion      = "v1.4.4"
+	BridgectlVersion      = "v1.8.0"
 	DefaultNoVNCHTTPPort  = 8080
 	DefaultNoVNCHTTPSPort = 8443
 )
 
 // BootstrapConfig holds the parameters for rendering the cloud-init user-data.
 type BootstrapConfig struct {
-	DesktopID            string
-	Hostname             string // FQDN used for certbot cert and novnc-desktop cert path
-	GitHubOwner          string
-	Repos                []string
-	WorkspacePath        string
-	WorkspaceMode        string
-	WorkspaceName        string
-	EFSFileSystemID      string
-	EFSAccessPointID     string
-	BridgePort           int
-	DesktopProfile       string // optional owner/repository[:path] profile installed as ubuntu
-	NoVNCHTTPPort        int
-	NoVNCHTTPSPort       int
-	CertbotEmail         string
-	GitHubSecretPath     string   // AWS Secrets Manager path: /ai-desktops/<owner>/github
-	PublicGitHubSources  bool     // clone public repositories and profiles without SSH credentials
-	AgentSecretPath      string   // AWS Secrets Manager path: /ai-desktops/<owner>/agents
-	ProfileSecretPath    string   // selected profile's required AWS Secrets Manager secret
-	DesktopSecretPaths   []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
-	TailscaleNetwork     string   // optional Tailscale tailnet/network name
-	TailscaleSecretPath  string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
-	StepCAServerDNS      string   // optional step-ca DNS name
-	StepCAFingerprint    string   // optional step-ca root fingerprint for non-interactive bootstrap
-	StepCAProvisioner    string   // step-ca provisioner used for bridge host certs
-	StepCASecretPath     string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
-	StepCAClients        []StepCAClient
-	AWSRegion            string
-	Environment          string
-	PackagesPreInstalled bool
-	NoDNS                bool
-	SSHPublicKey         string // ed25519/RSA public key injected into ubuntu's authorized_keys
-	GitUserName          string // git config user.name written to ubuntu's global git config
-	GitUserEmail         string // git config user.email written to ubuntu's global git config
-	NPMGitHubScopes      []string
+	PublicNoVNC                bool
+	PublicNoVNCHTTP01Handoff   bool
+	DesktopID                  string
+	Hostname                   string // FQDN used for certbot cert and novnc-desktop cert path
+	GitHubOwner                string
+	Repos                      []string
+	WorkspacePath              string
+	WorkspaceMode              string
+	WorkspaceName              string
+	EFSFileSystemID            string
+	EFSAccessPointID           string
+	BridgePort                 int
+	DesktopProfile             string // optional owner/repository[:path] profile installed as ubuntu
+	NoVNCHTTPPort              int
+	NoVNCHTTPSPort             int
+	CertbotEmail               string
+	GitHubSecretPath           string   // AWS Secrets Manager path: /desktopctl/<owner>/github
+	PublicGitHubSources        bool     // clone public repositories and profiles without SSH credentials
+	AgentSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
+	BridgeEnrollmentSecretPath string   // separate Secrets Manager JSON secret for Bridge machine login
+	BridgePackageVersion       string   // exact preinstalled Debian version for a bound execution image
+	ProfileSecretPath          string   // selected profile's required AWS Secrets Manager secret
+	DesktopSecretPaths         []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
+	TailscaleNetwork           string   // optional Tailscale tailnet/network name
+	TailscaleSecretPath        string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
+	StepCAServerDNS            string   // optional step-ca DNS name
+	StepCAFingerprint          string   // optional step-ca root fingerprint for non-interactive bootstrap
+	StepCAProvisioner          string   // step-ca provisioner used for bridge host certs
+	StepCASecretPath           string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
+	StepCAClients              []StepCAClient
+	AWSRegion                  string
+	Environment                string
+	PackagesPreInstalled       bool
+	NoDNS                      bool
+	SSHPublicKey               string // ed25519/RSA public key injected into ubuntu's authorized_keys
+	GitUserName                string // git config user.name written to ubuntu's global git config
+	GitUserEmail               string // git config user.email written to ubuntu's global git config
+	NPMGitHubScopes            []string
 	// SwapSizeGB is the size of the swap file to create in GiB.
 	// 0 means no swap file is created.
 	SwapSizeGB int
@@ -73,8 +93,8 @@ type StepCAClient struct {
 }
 
 const cloudInitTemplate = `#cloud-config
-# ai-desktops bootstrap — desktop {{ .DesktopID }}
-# Generated by ai-desktops CLI
+# desktopctl bootstrap — desktop {{ .DesktopID }}
+# Generated by desktopctl CLI
 {{- if .SSHPublicKey}}
 
 ssh_authorized_keys:
@@ -85,11 +105,11 @@ ssh_authorized_keys:
 # installation or any final-stage runtime command can fail.
 bootcmd:
   - |
-    cat >/usr/local/bin/ai-desktops-bootstrap-status <<'SH'
+    cat >/usr/local/bin/desktopctl-bootstrap-status <<'SH'
     #!/bin/sh
     set -eu
-    status_dir=/var/lib/ai-desktops
-    status_file=/var/lib/ai-desktops/bootstrap-status.json
+    status_dir=/var/lib/desktopctl
+    status_file=/var/lib/desktopctl/bootstrap-status.json
     started_file="$status_dir/bootstrap-started-at"
 
     write_status() {
@@ -117,8 +137,8 @@ bootcmd:
         if [ ! -e "$status_file" ]; then
           write_status running
         fi
-        if ! systemd-run --unit=ai-desktops-bootstrap-status --collect --no-block \
-          /usr/local/bin/ai-desktops-bootstrap-status watch >/dev/null; then
+        if ! systemd-run --unit=desktopctl-bootstrap-status --collect --no-block \
+          /usr/local/bin/desktopctl-bootstrap-status watch >/dev/null; then
           write_status failed 125
           exit 125
         fi
@@ -135,14 +155,14 @@ bootcmd:
         fi
         ;;
       *)
-        echo "usage: ai-desktops-bootstrap-status {start|watch}" >&2
+        echo "usage: desktopctl-bootstrap-status {start|watch}" >&2
         exit 2
         ;;
     esac
     SH
-    chmod 0755 /usr/local/bin/ai-desktops-bootstrap-status
-    if ! grep -Eq '"state":"(succeeded|failed)"' /var/lib/ai-desktops/bootstrap-status.json 2>/dev/null; then
-      ai-desktops-bootstrap-status start
+    chmod 0755 /usr/local/bin/desktopctl-bootstrap-status
+    if ! grep -Eq '"state":"(succeeded|failed)"' /var/lib/desktopctl/bootstrap-status.json 2>/dev/null; then
+      desktopctl-bootstrap-status start
     fi
 
 {{- if not .PackagesPreInstalled}}
@@ -172,17 +192,17 @@ packages:
 runcmd:
   # --- bootstrap timing helper ---
   - |
-    mkdir -p /opt/ai-desktops
-    cat >/usr/local/bin/ai-desktops-ts <<'SH'
+    mkdir -p /opt/desktopctl
+    cat >/usr/local/bin/desktopctl-ts <<'SH'
     #!/bin/sh
     phase="$1"
-    mkdir -p /opt/ai-desktops
+    mkdir -p /opt/desktopctl
     printf '{"phase":"%s","epoch":%d,"iso":"%s"}\n' \
       "$phase" "$(date +%s)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      >> /opt/ai-desktops/bootstrap-timing.json
+      >> /opt/desktopctl/bootstrap-timing.json
     SH
-    chmod 0755 /usr/local/bin/ai-desktops-ts
-    ai-desktops-ts start
+    chmod 0755 /usr/local/bin/desktopctl-ts
+    desktopctl-ts start
 
   # --- system setup ---
 {{- if not .PackagesPreInstalled}}
@@ -198,12 +218,12 @@ runcmd:
     install -d -o ubuntu -g ubuntu -m 0700 /home/ubuntu/.codex || exit 1
   # --- prevent the bridgectl Codex TUI from exiting for self-updates ---
   - |
-    install -d -m 0755 /opt/ai-desktops
-    cat >/opt/ai-desktops/codex_home_config.py <<'PY'
+    install -d -m 0755 /opt/desktopctl
+    cat >/opt/desktopctl/codex_home_config.py <<'PY'
 {{ indent 4 .CodexHomeConfigScript }}
     PY
-    chmod 0755 /opt/ai-desktops/codex_home_config.py
-    sudo -u ubuntu python3 /opt/ai-desktops/codex_home_config.py /home/ubuntu/.config/bridgectl/codex-home/config.toml
+    chmod 0755 /opt/desktopctl/codex_home_config.py
+    sudo -u ubuntu python3 /opt/desktopctl/codex_home_config.py /home/ubuntu/.config/bridgectl/codex-home/config.toml
 
 {{- if not .PackagesPreInstalled}}
   # --- nvim (via snap) ---
@@ -250,13 +270,13 @@ runcmd:
   - mkdir -p {{ .WorkspacePath }}
   - chown ubuntu:ubuntu {{ .WorkspacePath }}
 {{- end}}
-  - ai-desktops-ts "workspace_ready"
+  - desktopctl-ts "workspace_ready"
 
-  # --- ai-desktops runtime directory ---
-  - mkdir -p /opt/ai-desktops
-  - chown ubuntu:ubuntu /opt/ai-desktops
+  # --- desktopctl runtime directory ---
+  - mkdir -p /opt/desktopctl
+  - chown ubuntu:ubuntu /opt/desktopctl
   - |
-    cat >/opt/ai-desktops/apt-with-lock <<'SH'
+    cat >/opt/desktopctl/apt-with-lock <<'SH'
     #!/bin/sh
     set -e
     timeout="${APT_LOCK_TIMEOUT:-600}"
@@ -281,7 +301,7 @@ runcmd:
     fi
     exec "$@"
     SH
-    chmod 0755 /opt/ai-desktops/apt-with-lock
+    chmod 0755 /opt/desktopctl/apt-with-lock
 
   # --- ensure bridgectl package version matches the CLI ---
   - |
@@ -299,8 +319,8 @@ runcmd:
     exit 1
 {{- else}}
     echo "Installing bridgectl $EXPECTED_BRIDGE_VERSION (found: ${INSTALLED_BRIDGE_VERSION:-missing})"
-    /opt/ai-desktops/apt-with-lock apt-get update
-    /opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates
+    /opt/desktopctl/apt-with-lock apt-get update
+    /opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates
     install -d -m 0755 /etc/apt/keyrings
     if [ ! -f /etc/apt/keyrings/bridgectl.gpg ]; then
       BRIDGE_KEY_ASC=$(mktemp)
@@ -316,8 +336,8 @@ runcmd:
     UBUNTU_CODENAME="${VERSION_CODENAME:-noble}"
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/bridgectl.gpg] https://orchael.github.io/bridgectl/apt %s main\n' \
       "$ARCH" "$UBUNTU_CODENAME" > /etc/apt/sources.list.d/bridgectl.list
-    /opt/ai-desktops/apt-with-lock apt-get update
-    /opt/ai-desktops/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends "bridgectl=${EXPECTED_BRIDGE_VERSION}"
+    /opt/desktopctl/apt-with-lock apt-get update
+    /opt/desktopctl/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends "bridgectl=${EXPECTED_BRIDGE_VERSION}"
     if [ -x /usr/lib/bridgectl/install-provider-runtime ]; then
       INSTALL_DIR=/opt/bridgectl /usr/lib/bridgectl/install-provider-runtime || echo "WARNING: install-provider-runtime failed after bridgectl version correction"
     fi
@@ -340,8 +360,8 @@ runcmd:
     fi
 {{- else}}
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-      /opt/ai-desktops/apt-with-lock apt-get update
-      /opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends python3-yaml
+      /opt/desktopctl/apt-with-lock apt-get update
+      /opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends python3-yaml
     fi
 {{- end}}
     python3 - /home/ubuntu/.config/bridgectl/config.yaml <<'PY'
@@ -373,6 +393,9 @@ runcmd:
             },
         },
         "allowed_paths": ["/workspace"],
+        "persistence": {
+            "db_path": "/home/ubuntu/.config/bridgectl/sessions.db",
+        },
         "runtime": {
             "provider_root": "/opt/bridgectl",
         },
@@ -388,6 +411,7 @@ runcmd:
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         config = default_config
+    config.setdefault("persistence", {})["db_path"] = "/home/ubuntu/.config/bridgectl/sessions.db"
     runtime = config.setdefault("runtime", {})
     if runtime.get("provider_root") in (None, "", "/opt/ai-agent-bridge"):
         runtime["provider_root"] = "/opt/bridgectl"
@@ -462,9 +486,9 @@ runcmd:
 
     for i in $(seq 1 60); do
       if tailscale status --json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('BackendState',''))" | grep -qx Running; then
-        printf 'TAILSCALE_NETWORK="%s"\n' "$TAILSCALE_NETWORK" > /opt/ai-desktops/tailscale.env
-        chmod 640 /opt/ai-desktops/tailscale.env
-        chgrp ubuntu /opt/ai-desktops/tailscale.env
+        printf 'TAILSCALE_NETWORK="%s"\n' "$TAILSCALE_NETWORK" > /opt/desktopctl/tailscale.env
+        chmod 640 /opt/desktopctl/tailscale.env
+        chgrp ubuntu /opt/desktopctl/tailscale.env
         exit 0
       fi
       sleep 2
@@ -472,7 +496,7 @@ runcmd:
     echo "ERROR: Tailscale did not reach Running state" >&2
     exit 1
     )
-  - ai-desktops-ts "tailscale_ready"
+  - desktopctl-ts "tailscale_ready"
 {{- end}}
 
 {{- if .StepCAServerDNS}}
@@ -518,8 +542,8 @@ runcmd:
     fi
 {{- else}}
     if ! command -v step >/dev/null 2>&1; then
-      /opt/ai-desktops/apt-with-lock apt-get update
-      /opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates openssl
+      /opt/desktopctl/apt-with-lock apt-get update
+      /opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates openssl
       install -d -m 0755 /etc/apt/keyrings
       curl -fsSL https://packages.smallstep.com/keys/apt/repo-signing-key.gpg \
         -o /etc/apt/keyrings/smallstep.asc
@@ -530,16 +554,16 @@ runcmd:
         'Components: main' \
         'Signed-By: /etc/apt/keyrings/smallstep.asc' \
         > /etc/apt/sources.list.d/smallstep.sources
-      /opt/ai-desktops/apt-with-lock apt-get update
-      /opt/ai-desktops/apt-with-lock apt-get install -y step-cli
+      /opt/desktopctl/apt-with-lock apt-get update
+      /opt/desktopctl/apt-with-lock apt-get install -y step-cli
     fi
     if ! command -v openssl >/dev/null 2>&1; then
-      /opt/ai-desktops/apt-with-lock apt-get update
-      /opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends openssl
+      /opt/desktopctl/apt-with-lock apt-get update
+      /opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends openssl
     fi
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-      /opt/ai-desktops/apt-with-lock apt-get update
-      /opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends python3-yaml
+      /opt/desktopctl/apt-with-lock apt-get update
+      /opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends python3-yaml
     fi
 {{- end}}
 
@@ -713,28 +737,33 @@ runcmd:
     chown ubuntu:ubuntu /home/ubuntu/.config/bridgectl/step-ca.env
     chmod 600 /home/ubuntu/.config/bridgectl/step-ca.env
     )
-  - ai-desktops-ts "certs_issued"
+  - desktopctl-ts "certs_issued"
 {{- end}}
 
-{{- if .NoDNS}}
+{{- if .PublicNoVNC}}
+  - |
+    cat >/usr/local/bin/desktopctl-setup-public-tls <<'DESKTOPCTL_PUBLIC_TLS'
+{{ indent 4 .PublicNoVNCTLSScript }}
+    DESKTOPCTL_PUBLIC_TLS
+    chmod 0755 /usr/local/bin/desktopctl-setup-public-tls
+    /usr/local/bin/desktopctl-setup-public-tls {{ if .PublicNoVNCHTTP01Handoff }}prepare{{ else }}automatic{{ end }} '{{ .Hostname }}' '{{ .CertbotEmail }}'
+  - "systemctl enable --now novnc-desktop"
+{{- else if .NoDNS}}
   # SaaS desktops have no public DNS or inbound desktop ports. Bridge enrollment
   # and user access are configured separately; keep the existing desktop service.
   - "systemctl enable novnc-desktop"
   - "systemctl start novnc-desktop"
 {{- else if .PackagesPreInstalled}}
-  # --- update ballast to latest version ---
-  - "sudo -u ubuntu /home/linuxbrew/.linuxbrew/bin/ballast update || echo 'WARNING: ballast update failed'"
-
-  # --- TLS + nginx + /app/ route via ai-desktops-setup-tls ---
+  # --- TLS + nginx + /app/ route via desktopctl-setup-tls ---
   # Reconfigures ports (80→{{ .NoVNCHTTPPort }}, 443→{{ .NoVNCHTTPSPort }}), obtains a
   # Let's Encrypt cert via DNS-01 (Route53), wires it into the novnc nginx
-  # config, and adds the /app/ proxy location for the ai-desktops web app.
+  # config, and adds the /app/ proxy location for the desktopctl web app.
   - |
     CERTBOT_DOMAIN="{{ .Hostname }}" \
     CERTBOT_EMAIL="{{ .CertbotEmail }}" \
     NOVNC_HTTP_PORT="{{ .NoVNCHTTPPort }}" \
     NOVNC_HTTPS_PORT="{{ .NoVNCHTTPSPort }}" \
-    /usr/local/bin/ai-desktops-setup-tls
+    /usr/local/bin/desktopctl-setup-tls
   - "systemctl enable novnc-desktop 2>/dev/null || echo \"WARNING: novnc-desktop.service not found\""
   - "systemctl start novnc-desktop 2>/dev/null || echo \"WARNING: could not start novnc-desktop\""
 {{- else}}
@@ -997,18 +1026,36 @@ runcmd:
 
   # --- suppress Claude Code first-run onboarding (blocks non-interactive use) ---
   - |
-    if [ ! -f /home/ubuntu/.claude.json ]; then
-      printf '{\n  "hasCompletedOnboarding": true\n}\n' > /home/ubuntu/.claude.json
-      chown ubuntu:ubuntu /home/ubuntu/.claude.json
-      chmod 600 /home/ubuntu/.claude.json
-    fi
+    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'
+    import json
+    import os
+    import tempfile
+
+    path = os.environ['CLAUDE_JSON']
+    config = {}
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as source:
+            config = json.load(source)
+    if not isinstance(config, dict):
+        raise ValueError('Claude configuration must be a JSON object')
+    config['hasCompletedOnboarding'] = True
+    fd, temporary = tempfile.mkstemp(prefix='.claude.json.', dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as destination:
+            json.dump(config, destination, indent=2)
+            destination.write('\n')
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    PY
 
 {{- if .DesktopProfile}}
   # --- install selected desktop profile ---
   - |
     (
     set -e
-    PROFILE_ROOT="/home/ubuntu/.local/share/ai-desktops/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}"
+    PROFILE_ROOT="/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}"
 {{- if .PublicGitHubSources}}
     PROFILE_SOURCE="https://github.com/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}.git"
 {{- else}}
@@ -1032,9 +1079,57 @@ runcmd:
       exit 1
     fi
     sudo -H -u ubuntu bash -lc 'set -e; cd "$1"; if [ -f "$HOME/.desktop-secrets" ]; then . "$HOME/.desktop-secrets"; fi; bash ./install.sh' _ "$PROFILE_DIR" || exit 1
+{{- if .PackagesPreInstalled}}
+    # Profiles may replace Codex configuration after the AMI bake. Restore and
+    # verify Ballast in both the native and Bridge homes without replacing the
+    # profile's other Codex settings or MCP servers.
+    if [ -x /usr/local/bin/ballast ]; then
+      ballast_version=$(/usr/local/bin/ballast --version) || exit 1
+      for codex_home in /home/ubuntu/.codex /home/ubuntu/.config/bridgectl/codex-home; do
+        sudo -H -u ubuntu env CODEX_HOME="$codex_home" PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/ballast setup --target codex || exit 1
+        ballast_status=$(sudo -H -u ubuntu env CODEX_HOME="$codex_home" PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/ballast setup --status --target codex) || exit 1
+        for required in 'codex: SDLC rules configured' "codex: management skill installed $ballast_version" 'codex: MCP configured'; do
+          case "$ballast_status" in
+            *"$required"*) ;;
+            *) echo "ERROR: Ballast setup incomplete in $codex_home: $required" >&2; exit 1 ;;
+          esac
+        done
+      done
+    else
+      echo "WARNING: pinned Ballast binary not present; skipping post-profile setup for this older AMI" >&2
+    fi
+{{- end}}
     echo "Desktop profile installed: {{ .DesktopProfile }}"
     ) || exit 1
 {{- end}}
+
+  # --- keep shared Pilot MCP available with or without a desktop profile ---
+  - |
+    (
+    set -e
+    cat >/usr/local/bin/bridgectl-detect-display <<'SH' || exit 1
+{{ indent 4 .PilotDisplayDetectScript }}
+    SH
+    chmod 0755 /usr/local/bin/bridgectl-detect-display || exit 1
+    cat >/usr/local/bin/desktopctl-pilot-mcp-setup <<'PY' || exit 1
+{{ indent 4 .PilotMCPSetupScript }}
+    PY
+    chmod 0755 /usr/local/bin/desktopctl-pilot-mcp-setup || exit 1
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu || exit 1
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
+    ) || exit 1
+
+  # --- describe the installed runner to both agent providers ---
+  - |
+    (
+    set -e
+    cat >/opt/desktopctl/runner_agent_context.py <<'PY' || exit 1
+{{ indent 4 .RunnerAgentContextScript }}
+    PY
+    chmod 0755 /opt/desktopctl/runner_agent_context.py
+    sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/opt/flutter/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin \
+      /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
+    ) || exit 1
 
   # --- clone repositories ---
 {{ range .Repos }}
@@ -1077,7 +1172,7 @@ runcmd:
     fi
     )
 {{ end }}
-  - ai-desktops-ts "repos_cloned"
+  - desktopctl-ts "repos_cloned"
 
   # --- enable and start bridgectl user service ---
   - |
@@ -1159,7 +1254,44 @@ runcmd:
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl || echo "WARNING: bridgectl enable failed; it will be enabled at next login"
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl || echo "WARNING: bridgectl user service failed to start; it will start at next login"
     )
-  - ai-desktops-ts "services_started"
+  - desktopctl-ts "services_started"
+
+{{- if .BridgeEnrollmentSecretPath}}
+  # --- enroll this desktop in Bridge after the managed user service starts ---
+  - |
+    set +e
+    (
+    set -eu
+    SECRET_ID=$(printf '%s' '{{ b64 .BridgeEnrollmentSecretPath }}' | base64 -d)
+    ENROLL_JSON=$(aws secretsmanager get-secret-value \
+      --region '{{ .AWSRegion }}' --secret-id "$SECRET_ID" \
+      --query SecretString --output text)
+    if [ -z "$ENROLL_JSON" ] || [ "$ENROLL_JSON" = None ]; then
+      echo "ERROR: Bridge enrollment secret is empty" >&2
+      exit 1
+    fi
+    install -d -m 755 /opt/desktopctl
+    cat >/opt/desktopctl/bridge_enroll.py <<'PY'
+{{ indent 4 .BridgeEnrollScript }}
+    PY
+    chmod 0755 /opt/desktopctl/bridge_enroll.py
+    UBUNTU_UID=$(id -u ubuntu)
+    for attempt in 1 2 3 4 5; do
+      if sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user is-active --quiet bridgectl; then
+        break
+      fi
+      sleep 2
+    done
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user is-active --quiet bridgectl
+    printf '%s' "$ENROLL_JSON" | sudo -H -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} \
+      python3 /opt/desktopctl/bridge_enroll.py
+    unset ENROLL_JSON
+    )
+    enrollment_status=$?
+    if [ "$enrollment_status" -ne 0 ]; then
+      echo "WARNING: Bridge enrollment failed; desktop bootstrap will continue" >&2
+    fi
+{{- end}}
 
 {{- if gt .SwapSizeGB 0}}
   # --- swap file (prevents OOM crashes under memory pressure) ---
@@ -1186,8 +1318,8 @@ runcmd:
       echo "${SWAP_FILE} none swap sw 0 0" >> /etc/fstab
     fi
     # Reduce swappiness: prefer RAM, use swap only under real pressure
-    echo 'vm.swappiness=10' > /etc/sysctl.d/99-ai-desktops.conf
-    sysctl -p /etc/sysctl.d/99-ai-desktops.conf
+    echo 'vm.swappiness=10' > /etc/sysctl.d/99-desktopctl.conf
+    sysctl -p /etc/sysctl.d/99-desktopctl.conf
     )
 {{- end}}
 
@@ -1208,7 +1340,7 @@ runcmd:
       wget -q --timeout=60 --tries=3 \
         "https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/${CW_ARCH}/latest/amazon-cloudwatch-agent.deb" \
         -O /tmp/amazon-cloudwatch-agent.deb \
-        && /opt/ai-desktops/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb \
+        && /opt/desktopctl/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb \
         && rm -f /tmp/amazon-cloudwatch-agent.deb \
         || echo "WARNING: CloudWatch agent download/install failed; metrics will not be collected"
     fi
@@ -1226,10 +1358,8 @@ runcmd:
         'region': '$AWS_REGION'
       },
       'metrics': {
-        'namespace': 'ai-desktops',
-        'append_dimensions': {
-          'DesktopId': '$DESKTOP_ID'
-        },
+        'namespace': 'desktopctl',
+        'aggregation_dimensions': [['DesktopId', 'path']],
         'metrics_collected': {
           'mem': {
             'measurement': ['mem_used_percent', 'mem_used', 'mem_available', 'mem_total'],
@@ -1238,7 +1368,10 @@ runcmd:
           'disk': {
             'measurement': ['disk_used_percent', 'disk_used', 'disk_free'],
             'metrics_collection_interval': 60,
-            'resources': ['/']
+            'resources': ['/'],
+            'drop_device': True,
+            'drop_original_metrics': ['disk_used_percent', 'disk_used', 'disk_free'],
+            'append_dimensions': {'DesktopId': '$DESKTOP_ID'}
           },
           'swap': {
             'measurement': ['swap_used_percent', 'swap_used', 'swap_free'],
@@ -1252,13 +1385,19 @@ runcmd:
             'collect_list': [
               {
                 'file_path': '/var/log/syslog',
-                'log_group_name': '/ai-desktops/syslog',
+                'log_group_name': '/desktopctl/syslog',
                 'log_stream_name': '{instance_id}',
                 'retention_in_days': 14
               },
               {
                 'file_path': '/var/log/cloud-init-output.log',
-                'log_group_name': '/ai-desktops/cloud-init',
+                'log_group_name': '/desktopctl/cloud-init',
+                'log_stream_name': '{instance_id}',
+                'retention_in_days': 14
+              },
+              {
+                'file_path': '/var/log/desktopctl-avd-provision.log',
+                'log_group_name': '/desktopctl/avd-provision',
                 'log_stream_name': '{instance_id}',
                 'retention_in_days': 14
               }
@@ -1282,17 +1421,18 @@ runcmd:
 {{- if .AVDsJSONB64}}
   # --- provision Android Virtual Devices via Ansible ---
   - |
-    if [ ! -f /opt/ai-desktops/desktop-setup.yml ]; then
-      echo "WARNING: /opt/ai-desktops/desktop-setup.yml not found — skipping AVD provisioning"
+    if [ ! -f /opt/desktopctl/desktop-setup.yml ]; then
+      echo "WARNING: /opt/desktopctl/desktop-setup.yml not found — skipping AVD provisioning"
     elif ! command -v ansible-playbook >/dev/null 2>&1; then
       echo "WARNING: ansible-playbook not found — skipping AVD provisioning"
     else
       echo '{{ .AVDsJSONB64 }}' | base64 -d > /tmp/avd-vars.json
-      ansible-playbook /opt/ai-desktops/desktop-setup.yml \
+      ansible-playbook /opt/desktopctl/desktop-setup.yml \
         --connection local \
         --inventory localhost, \
         --extra-vars @/tmp/avd-vars.json \
-        || echo "WARNING: AVD provisioning failed — check /var/log/cloud-init-output.log"
+        < /dev/null > /var/log/desktopctl-avd-provision.log 2>&1 \
+        || echo "WARNING: AVD provisioning failed — check /var/log/desktopctl-avd-provision.log"
       rm -f /tmp/avd-vars.json
     fi
 {{- end}}
@@ -1312,16 +1452,24 @@ runcmd:
       printf 'STEP_CA_URL="%s"\n' "https://{{ .StepCAServerDNS }}"
       printf 'STEP_CA_PROVISIONER="%s"\n' "{{ .StepCAProvisioner }}"
 {{- end}}
-    } > /opt/ai-desktops/desktop.env
-    chgrp ubuntu /opt/ai-desktops/desktop.env
-    chmod 640 /opt/ai-desktops/desktop.env
-  - ai-desktops-ts "complete"
+    } > /opt/desktopctl/desktop.env
+    chgrp ubuntu /opt/desktopctl/desktop.env
+    chmod 640 /opt/desktopctl/desktop.env
+  - desktopctl-ts "complete"
 
-final_message: "ai-desktops bootstrap complete for {{ .DesktopID }}"
+final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 `
 
 // RenderCloudInit renders the cloud-init user-data for the given config.
 func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
+	if cfg.BridgePackageVersion != "" && !executionBridgePackageVersion.MatchString(cfg.BridgePackageVersion) {
+		return "", errors.New("invalid bridgectl package version")
+	}
+	if cfg.PublicNoVNC {
+		if err := config.ValidatePublicDesktopHostname(cfg.Hostname); err != nil {
+			return "", err
+		}
+	}
 	if cfg.WorkspacePath == "" {
 		cfg.WorkspacePath = "/workspace"
 	}
@@ -1408,17 +1556,31 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfileRepository string
 		DesktopProfilePath       string
 		CodexHomeConfigScript    string
+		PilotMCPSetupScript      string
+		PilotDisplayDetectScript string
+		RunnerAgentContextScript string
+		BridgeEnrollScript       string
+		PublicNoVNCTLSScript     string
+	}
+	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
+	if cfg.BridgePackageVersion != "" {
+		bridgePackageVersion = cfg.BridgePackageVersion
 	}
 	data := templateData{
 		BootstrapConfig:          cfg,
-		BridgeVersion:            BridgectlVersion,
-		BridgePackageVersion:     strings.TrimPrefix(BridgectlVersion, "v"),
+		BridgeVersion:            "v" + bridgePackageVersion,
+		BridgePackageVersion:     bridgePackageVersion,
 		AVDsJSONB64:              avdsJSONB64,
 		StepCAClientsJSONB64:     stepCAClientsJSONB64,
 		DesktopProfileOwner:      desktopProfile.Owner,
 		DesktopProfileRepository: desktopProfile.Repository,
 		DesktopProfilePath:       desktopProfile.Path,
 		CodexHomeConfigScript:    codexHomeConfigScript,
+		PilotMCPSetupScript:      pilotMCPSetupScript,
+		PilotDisplayDetectScript: pilotDisplayDetectScript,
+		RunnerAgentContextScript: runnerAgentContextScript,
+		BridgeEnrollScript:       bridgeEnrollScript,
+		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}
 
 	funcMap := template.FuncMap{

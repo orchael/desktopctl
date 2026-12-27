@@ -2,10 +2,15 @@ package provision
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/orchael/desktopctl/internal/config"
 	"gopkg.in/yaml.v3"
@@ -19,7 +24,7 @@ func TestRenderCloudInit(t *testing.T) {
 		Repos:            []string{"github.com/acme/app-one", "github.com/acme/app-two"},
 		WorkspacePath:    "/workspace",
 		BridgePort:       9445,
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		AWSRegion:        "us-east-1",
 		Environment:      "dev",
 	}
@@ -37,7 +42,7 @@ func TestRenderCloudInit(t *testing.T) {
 		"app-two",
 		"/workspace",
 		"9445",
-		"/ai-desktops/acme/github",
+		"/desktopctl/acme/github",
 		"us-east-1",
 		"bridgectl",
 		`config["cert_renewal_check_interval"] = "10m"`,
@@ -56,6 +61,166 @@ func TestRenderCloudInit(t *testing.T) {
 	}
 }
 
+func TestRenderCloudInitRunnerAgentContext(t *testing.T) {
+	for _, profile := range []string{"", "markcallen/ai-desktop-profile"} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID: "d-runner-context", DesktopProfile: profile,
+			WorkspacePath: "/workspace", PackagesPreInstalled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "runner_agent_context.py") || !strings.Contains(out, "desktopctl:runner-context begin") {
+			t.Fatal("runner context installer missing")
+		}
+		if !strings.Contains(out, "/usr/local/go/bin:/opt/flutter/bin") {
+			t.Fatal("runner context detection PATH omits installed Go or Flutter")
+		}
+		if !strings.Contains(out, "/usr/bin/python3 /opt/desktopctl/runner_agent_context.py") {
+			t.Fatal("runner context must use the system Python regardless of profile PATH")
+		}
+		var document map[string]any
+		if err := yaml.Unmarshal([]byte(out), &document); err != nil {
+			t.Fatalf("runner context cloud-init is invalid YAML: %v", err)
+		}
+		if profile != "" {
+			if !strings.Contains(out, "ai-desktop-profile/agent-context.md") {
+				t.Fatal("selected profile context missing")
+			}
+			if strings.Index(out, "Desktop profile installed:") > strings.Index(out, "python3 /opt/desktopctl/runner_agent_context.py") {
+				t.Fatal("runner context must install after the profile")
+			}
+		}
+	}
+}
+
+func TestRenderCloudInitBridgeEnrollment(t *testing.T) {
+	const secret = "/desktopctl/dev/us-east-1/acme/bridgectl"
+	base := &BootstrapConfig{DesktopID: "d-001", AWSRegion: "us-east-1"}
+	without, err := RenderCloudInit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(without, "bridge_enroll.py") {
+		t.Fatal("unconfigured bootstrap must not run Bridge enrollment")
+	}
+	base.BridgeEnrollmentSecretPath = secret
+	with, err := RenderCloudInit(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := strings.Index(with, `systemctl --user start bridgectl`)
+	login := strings.Index(with, `python3 /opt/desktopctl/bridge_enroll.py`)
+	if service < 0 || login <= service {
+		t.Fatal("Bridge enrollment must run after the user service starts")
+	}
+	if !strings.Contains(with, base64.StdEncoding.EncodeToString([]byte(secret))) || !strings.Contains(with, `--query SecretString --output text`) {
+		t.Fatal("Bridge enrollment must fetch the selected secret at bootstrap")
+	}
+	if strings.Contains(with, `EnvironmentFile=-%h/.config/bridgectl/bridge-enrollment.env`) {
+		t.Fatal("machine credential must not be provided to the service")
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(with), &doc); err != nil {
+		t.Fatalf("Bridge enrollment cloud-init is invalid YAML: %v", err)
+	}
+	for _, entry := range doc["runcmd"].([]any) {
+		script, ok := entry.(string)
+		if !ok || !strings.Contains(script, "bridge_enroll.py") {
+			continue
+		}
+		check := exec.Command("bash", "-n")
+		check.Stdin = strings.NewReader(script)
+		if output, err := check.CombinedOutput(); err != nil {
+			t.Fatalf("Bridge enrollment shell syntax: %v: %s", err, output)
+		}
+		return
+	}
+	t.Fatal("Bridge enrollment command missing from runcmd")
+}
+
+func TestBridgeEnrollmentFailureDoesNotStopBootstrap(t *testing.T) {
+	cfg := &BootstrapConfig{
+		DesktopID: "d-001", AWSRegion: "us-east-1",
+		BridgeEnrollmentSecretPath: "/desktopctl/dev/us-east-1/acme/bridgectl",
+	}
+	rendered, err := RenderCloudInit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var enrollmentScript string
+	for _, entry := range doc["runcmd"].([]any) {
+		if script, ok := entry.(string); ok && strings.Contains(script, "bridge_enroll.py") {
+			enrollmentScript = script
+			break
+		}
+	}
+	if enrollmentScript == "" {
+		t.Fatal("enrollment script missing")
+	}
+	for _, tc := range []struct {
+		name, fail string
+	}{
+		{"secret retrieval fails", "aws"},
+		{"login fails", "login"},
+		{"login succeeds", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.Mkdir(bin, 0700); err != nil {
+				t.Fatal(err)
+			}
+			stubs := map[string]string{
+				"aws":  "#!/bin/sh\n[ \"$BRIDGE_TEST_FAIL\" = aws ] && exit 1\nprintf '{\"BRIDGECTL_ENROLL_KEY\":\"test\"}'\n",
+				"sudo": "#!/bin/sh\ncase \"$*\" in *bridge_enroll.py*) [ \"$BRIDGE_TEST_FAIL\" = login ] && exit 1;; esac\nexit 0\n",
+				"id":   "#!/bin/sh\nprintf 1000\n",
+			}
+			for name, content := range stubs {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll(enrollmentScript, "/opt/desktopctl", filepath.Join(dir, "opt")) + "\nprintf completion-marker\n"
+			cmd := exec.Command("bash", "-ec", script)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "BRIDGE_TEST_FAIL="+tc.fail)
+			output, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(output), "completion-marker") {
+				t.Fatalf("script error = %v, output = %q", err, output)
+			}
+			if strings.Contains(string(output), "WARNING: Bridge enrollment failed") != (tc.fail != "") {
+				t.Fatalf("unexpected enrollment warning: %q", output)
+			}
+		})
+	}
+}
+
+func TestBridgeEnrollmentHelper(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "bridge_enroll_test.py")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Bridge enrollment helper tests failed: %v: %s", err, output)
+	}
+}
+
+func TestRunnerAgentContextHelper(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	cmd := exec.Command(python, "-m", "unittest", "discover", "-s", ".", "-p", "runner_agent_context_test.py")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Runner agent context helper tests failed: %v: %s", err, output)
+	}
+}
+
 func TestRenderCloudInit_SaaSWithoutDNSOrGitHubSecret(t *testing.T) {
 	cfg := &BootstrapConfig{
 		DesktopID: "d-1234abcd", Hostname: "d-1234abcd.invalid",
@@ -66,7 +231,7 @@ func TestRenderCloudInit_SaaSWithoutDNSOrGitHubSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderCloudInit: %v", err)
 	}
-	for _, forbidden := range []string{"certbot certonly", "ai-desktops-setup-tls", "aws secretsmanager get-secret-value", "gh auth setup-git"} {
+	for _, forbidden := range []string{"certbot certonly", "desktopctl-setup-tls", "aws secretsmanager get-secret-value", "gh auth setup-git"} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("SaaS cloud-init still contains %q", forbidden)
 		}
@@ -83,7 +248,7 @@ func TestRenderCloudInit_noNPMRCByDefault(t *testing.T) {
 		DesktopID:        "d-npm-default",
 		Hostname:         "d-npm-default.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -104,7 +269,7 @@ func TestRenderCloudInit_npmGitHubScopes(t *testing.T) {
 		DesktopID:        "d-npm-scopes",
 		Hostname:         "d-npm-scopes.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		NPMGitHubScopes:  []string{"@private-tools", "acme"},
 	}
 
@@ -175,7 +340,7 @@ func TestRenderCloudInit_efsWorkspace(t *testing.T) {
 		DesktopID:        "d-efs",
 		Hostname:         "d-efs.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		WorkspacePath:    "/workspace",
 		WorkspaceMode:    "efs",
 		WorkspaceName:    "factory-dev",
@@ -220,7 +385,7 @@ func TestRenderCloudInit_noSecretInOutput(t *testing.T) {
 		DesktopID:        "d-003",
 		Hostname:         "d-003.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -241,7 +406,7 @@ func TestRenderCloudInit_ghAuthUsesTokenLogin(t *testing.T) {
 		DesktopID:        "d-gh",
 		Hostname:         "d-gh.desktops.orchael.dev",
 		GitHubOwner:      "repo-org",
-		GitHubSecretPath: "/ai-desktops/repo-org/github",
+		GitHubSecretPath: "/desktopctl/repo-org/github",
 		AWSRegion:        "us-east-1",
 	}
 
@@ -287,7 +452,7 @@ func TestRenderCloudInit_bridgectlClearsGitHubTokenOverrides(t *testing.T) {
 		DesktopID:        "d-gh-env",
 		Hostname:         "d-gh-env.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		AWSRegion:        "us-east-1",
 	}
 
@@ -298,6 +463,8 @@ func TestRenderCloudInit_bridgectlClearsGitHubTokenOverrides(t *testing.T) {
 
 	checks := []string{
 		`default_config = {`,
+		`"persistence": {`,
+		`config.setdefault("persistence", {})["db_path"] = "/home/ubuntu/.config/bridgectl/sessions.db"`,
 		`"providers": {`,
 		`os.makedirs(os.path.dirname(path), exist_ok=True)`,
 		`config = default_config`,
@@ -327,7 +494,7 @@ func TestRenderCloudInit_validYAML(t *testing.T) {
 				WorkspacePath:    "/workspace",
 				AWSRegion:        "us-east-1",
 				Environment:      "dev",
-				GitHubSecretPath: "/ai-desktops/acme/github",
+				GitHubSecretPath: "/desktopctl/acme/github",
 			},
 		},
 		{
@@ -340,8 +507,8 @@ func TestRenderCloudInit_validYAML(t *testing.T) {
 				WorkspacePath:    "/workspace",
 				AWSRegion:        "us-east-1",
 				Environment:      "dev",
-				GitHubSecretPath: "/ai-desktops/acme/github",
-				AgentSecretPath:  "/ai-desktops/acme/agents",
+				GitHubSecretPath: "/desktopctl/acme/github",
+				AgentSecretPath:  "/desktopctl/acme/agents",
 			},
 		},
 		{
@@ -350,8 +517,8 @@ func TestRenderCloudInit_validYAML(t *testing.T) {
 				DesktopID:          "d-yaml-profile",
 				GitHubOwner:        "acme",
 				DesktopProfile:     "orchael/crew:profiles/reviewer",
-				ProfileSecretPath:  "/ai-desktops/acme/profiles/reviewer",
-				DesktopSecretPaths: []string{"/ai-desktops/acme/profiles/reviewer"},
+				ProfileSecretPath:  "/desktopctl/acme/profiles/reviewer",
+				DesktopSecretPaths: []string{"/desktopctl/acme/profiles/reviewer"},
 			},
 		},
 		{
@@ -363,12 +530,12 @@ func TestRenderCloudInit_validYAML(t *testing.T) {
 				WorkspacePath:       "/workspace",
 				AWSRegion:           "us-east-1",
 				Environment:         "dev",
-				GitHubSecretPath:    "/ai-desktops/acme/github",
+				GitHubSecretPath:    "/desktopctl/acme/github",
 				TailscaleNetwork:    "acme-tailnet",
-				TailscaleSecretPath: "/ai-desktops/acme/tailscale/acme-tailnet",
+				TailscaleSecretPath: "/desktopctl/acme/tailscale/acme-tailnet",
 				StepCAServerDNS:     "ca.tailnet.ts.net",
-				StepCAProvisioner:   "ai-desktops",
-				StepCASecretPath:    "/ai-desktops/acme/step-ca/ca.tailnet.ts.net",
+				StepCAProvisioner:   "desktopctl",
+				StepCASecretPath:    "/desktopctl/acme/step-ca/ca.tailnet.ts.net",
 			},
 		},
 	}
@@ -393,10 +560,10 @@ func TestRenderCloudInit_tailscale(t *testing.T) {
 		DesktopID:           "d-ts",
 		Hostname:            "d-ts.desktops.orchael.dev",
 		GitHubOwner:         "acme",
-		GitHubSecretPath:    "/ai-desktops/acme/github",
+		GitHubSecretPath:    "/desktopctl/acme/github",
 		AWSRegion:           "us-east-1",
 		TailscaleNetwork:    "acme-tailnet",
-		TailscaleSecretPath: "/ai-desktops/acme/tailscale/acme-tailnet",
+		TailscaleSecretPath: "/desktopctl/acme/tailscale/acme-tailnet",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -408,7 +575,7 @@ func TestRenderCloudInit_tailscale(t *testing.T) {
 		"tailscale.com/install.sh",
 		"TAILSCALE_INSTALL=$(mktemp)",
 		"systemctl enable tailscaled",
-		"/ai-desktops/acme/tailscale/acme-tailnet",
+		"/desktopctl/acme/tailscale/acme-tailnet",
 		"TS_AUTHKEY",
 		"tailscale up",
 		"--hostname \"$TAILSCALE_HOSTNAME\"",
@@ -433,14 +600,14 @@ func TestRenderCloudInit_stepCAWaitsForDNSAndRestartsAfterTailscale(t *testing.T
 		DesktopID:           "d-ca",
 		Hostname:            "d-ca.desktops.orchael.dev",
 		GitHubOwner:         "acme",
-		GitHubSecretPath:    "/ai-desktops/acme/github",
+		GitHubSecretPath:    "/desktopctl/acme/github",
 		AWSRegion:           "us-east-1",
 		TailscaleNetwork:    "acme-tailnet",
-		TailscaleSecretPath: "/ai-desktops/acme/tailscale/acme-tailnet",
+		TailscaleSecretPath: "/desktopctl/acme/tailscale/acme-tailnet",
 		StepCAServerDNS:     "ca.tailnet.ts.net",
 		StepCAFingerprint:   "abcdef",
-		StepCAProvisioner:   "ai-desktops",
-		StepCASecretPath:    "/ai-desktops/acme/step-ca/ca.tailnet.ts.net",
+		StepCAProvisioner:   "desktopctl",
+		StepCASecretPath:    "/desktopctl/acme/step-ca/ca.tailnet.ts.net",
 		StepCAClients: []StepCAClient{
 			{Issuer: "mark-macbook", PublicKey: "ssh-ed25519 AAAA mark", Required: true},
 		},
@@ -453,8 +620,8 @@ func TestRenderCloudInit_stepCAWaitsForDNSAndRestartsAfterTailscale(t *testing.T
 
 	checks := []string{
 		"getent hosts \"$STEP_CA\"",
-		"/opt/ai-desktops/apt-with-lock apt-get update",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y step-cli",
+		"/opt/desktopctl/apt-with-lock apt-get update",
+		"/opt/desktopctl/apt-with-lock apt-get install -y step-cli",
 		"packages.smallstep.com/stable/debian",
 		"STEP_CA_ROOT=\"/root/.step/certs/root_ca.crt\"",
 		"STEP_CA_API_ROOT=\"$STEP_CA_ROOT\"",
@@ -533,10 +700,10 @@ func TestRenderCloudInit_aptCommandsWaitForLocks(t *testing.T) {
 		DesktopID:        "d-apt",
 		Hostname:         "d-apt.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		AWSRegion:        "us-east-1",
 		StepCAServerDNS:  "ca.tailnet.ts.net",
-		StepCASecretPath: "/ai-desktops/acme/step-ca/ca.tailnet.ts.net",
+		StepCASecretPath: "/desktopctl/acme/step-ca/ca.tailnet.ts.net",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -545,13 +712,13 @@ func TestRenderCloudInit_aptCommandsWaitForLocks(t *testing.T) {
 	}
 
 	checks := []string{
-		"cat >/opt/ai-desktops/apt-with-lock <<'SH'",
+		"cat >/opt/desktopctl/apt-with-lock <<'SH'",
 		"/var/lib/dpkg/lock-frontend",
 		"ERROR: fuser is required to wait for apt/dpkg locks",
 		"DPkg::Lock::Timeout",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends \"bridgectl=${EXPECTED_BRIDGE_VERSION}\"",
-		"/opt/ai-desktops/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
+		"/opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends curl gpg ca-certificates",
+		"/opt/desktopctl/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends \"bridgectl=${EXPECTED_BRIDGE_VERSION}\"",
+		"/opt/desktopctl/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
 	}
 	for _, want := range checks {
 		if !strings.Contains(out, want) {
@@ -569,7 +736,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 			Repos:                []string{"github.com/acme/repo"},
 			WorkspacePath:        "/workspace",
 			AWSRegion:            "us-east-1",
-			GitHubSecretPath:     "/ai-desktops/acme/github",
+			GitHubSecretPath:     "/desktopctl/acme/github",
 			PackagesPreInstalled: preInstalled,
 		}
 		out, err := RenderCloudInit(cfg)
@@ -599,7 +766,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 
 func TestBridgectlReleasePin(t *testing.T) {
 	// AUTH-5: image builds and boot-time validation must target the same release.
-	const want = "v1.4.4"
+	const want = "v1.8.0"
 	if BridgectlVersion != want {
 		t.Errorf("CLI bridge pin = %q, want %q", BridgectlVersion, want)
 	}
@@ -619,8 +786,8 @@ func TestBridgectlReleasePin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.4.4"`) {
-			t.Errorf("cloud-init must require package 1.4.4 (preinstalled=%v)", preinstalled)
+		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.8.0"`) {
+			t.Errorf("cloud-init must require package 1.8.0 (preinstalled=%v)", preinstalled)
 		}
 	}
 }
@@ -722,17 +889,17 @@ func TestRenderCloudInit_packagesPreInstalled(t *testing.T) {
 		t.Error("must not start ai-agent-bridge system daemon (replaced by bridgectl user service)")
 	}
 
-	// ballast update should run to fetch the latest version
-	if !strings.Contains(out, "ballast update") {
-		t.Error("ballast update should be present when PackagesPreInstalled is true")
+	// Ballast is pinned in the AMI and must not change during first boot.
+	if strings.Contains(out, "ballast update") {
+		t.Error("ballast update should be absent when PackagesPreInstalled is true")
 	}
 
-	// ai-desktops-setup-tls should be invoked (handles TLS, nginx, certbot)
-	if !strings.Contains(out, "ai-desktops-setup-tls") {
-		t.Error("ai-desktops-setup-tls should be invoked when PackagesPreInstalled is true")
+	// desktopctl-setup-tls should be invoked (handles TLS, nginx, certbot)
+	if !strings.Contains(out, "desktopctl-setup-tls") {
+		t.Error("desktopctl-setup-tls should be invoked when PackagesPreInstalled is true")
 	}
 	if !strings.Contains(out, "NOVNC_HTTP_PORT") {
-		t.Error("NOVNC_HTTP_PORT should be set for ai-desktops-setup-tls")
+		t.Error("NOVNC_HTTP_PORT should be set for desktopctl-setup-tls")
 	}
 
 	// novnc-desktop service should still be enabled and started
@@ -762,10 +929,10 @@ func TestRenderCloudInit_agentSecretValuesAreSystemdSafe(t *testing.T) {
 		DesktopID:        "d-agent",
 		Hostname:         "d-agent.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		AWSRegion:        "us-east-1",
 		Environment:      "dev",
-		AgentSecretPath:  "/ai-desktops/acme/agents",
+		AgentSecretPath:  "/desktopctl/acme/agents",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -791,10 +958,10 @@ func TestRenderCloudInit_desktopSecretPaths(t *testing.T) {
 		DesktopID:          "d-sec",
 		Hostname:           "d-sec.desktops.orchael.dev",
 		GitHubOwner:        "acme",
-		GitHubSecretPath:   "/ai-desktops/acme/github",
+		GitHubSecretPath:   "/desktopctl/acme/github",
 		AWSRegion:          "us-east-1",
 		Environment:        "dev",
-		DesktopSecretPaths: []string{"/ai-desktops/acme/myapp", "/ai-desktops/acme/shared"},
+		DesktopSecretPaths: []string{"/desktopctl/acme/myapp", "/desktopctl/acme/shared"},
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -803,8 +970,8 @@ func TestRenderCloudInit_desktopSecretPaths(t *testing.T) {
 	}
 
 	checks := []string{
-		"/ai-desktops/acme/myapp",
-		"/ai-desktops/acme/shared",
+		"/desktopctl/acme/myapp",
+		"/desktopctl/acme/shared",
 		"environment.d",
 		"desktop-secrets.conf",
 		".desktop-secrets",
@@ -829,7 +996,7 @@ func TestRenderCloudInit_noDesktopSecretPaths(t *testing.T) {
 		DesktopID:        "d-nosec",
 		Hostname:         "d-nosec.desktops.orchael.dev",
 		GitHubOwner:      "acme",
-		GitHubSecretPath: "/ai-desktops/acme/github",
+		GitHubSecretPath: "/desktopctl/acme/github",
 		AWSRegion:        "us-east-1",
 	}
 
@@ -911,11 +1078,16 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 
 	checks := []string{
 		"amazon-cloudwatch-agent",
-		"ai-desktops/syslog",
-		"ai-desktops/cloud-init",
+		"desktopctl/syslog",
+		"desktopctl/cloud-init",
+		"desktopctl/avd-provision",
+		"/var/log/desktopctl-avd-provision.log",
 		"retention_in_days",
 		"mem_used_percent",
 		"disk_used_percent",
+		"'aggregation_dimensions': [['DesktopId', 'path']]",
+		"'append_dimensions': {'DesktopId': '$DESKTOP_ID'}",
+		"'drop_original_metrics': ['disk_used_percent', 'disk_used', 'disk_free']",
 		"swap_used_percent",
 	}
 	for _, want := range checks {
@@ -930,6 +1102,58 @@ func TestRenderCloudInit_cloudWatch(t *testing.T) {
 	}
 }
 
+func TestRenderCloudInit_claudeOnboardingPreservesMCP(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-claude-onboarding", PackagesPreInstalled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloudConfig struct {
+		RunCmd []string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &cloudConfig); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, command := range cloudConfig.RunCmd {
+		if strings.Contains(command, "CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'") {
+			script = command
+			break
+		}
+	}
+	if script == "" {
+		t.Fatal("Claude onboarding script not found")
+	}
+	parts := strings.SplitN(script, "python3 - <<'PY'\n", 2)
+	if len(parts) != 2 {
+		t.Fatal("Claude onboarding Python heredoc not found")
+	}
+	code := strings.SplitN(parts[1], "\nPY", 2)[0]
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"ballast":{"command":"/usr/local/bin/ballast"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("python3", "-c", code)
+	cmd.Env = append(os.Environ(), "CLAUDE_JSON="+path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run Claude onboarding merge: %v\n%s", err, output)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config["hasCompletedOnboarding"] != true {
+		t.Fatal("Claude onboarding must be marked complete")
+	}
+	servers, ok := config["mcpServers"].(map[string]any)
+	if !ok || servers["ballast"] == nil {
+		t.Fatal("existing Ballast MCP server must survive Claude onboarding")
+	}
+}
+
 func TestRenderCloudInit_persistsBootstrapLifecycle(t *testing.T) {
 	out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-lifecycle"})
 	if err != nil {
@@ -938,9 +1162,9 @@ func TestRenderCloudInit_persistsBootstrapLifecycle(t *testing.T) {
 
 	for _, want := range []string{
 		"bootcmd:",
-		"/var/lib/ai-desktops/bootstrap-status.json",
+		"/var/lib/desktopctl/bootstrap-status.json",
 		`cloud-init status --wait`,
-		`systemd-run --unit=ai-desktops-bootstrap-status`,
+		`systemd-run --unit=desktopctl-bootstrap-status`,
 		`write_status succeeded`,
 		`write_status failed`,
 		`mv -f "$tmp" "$status_file"`,
@@ -953,7 +1177,7 @@ func TestRenderCloudInit_persistsBootstrapLifecycle(t *testing.T) {
 	if strings.Index(out, "bootcmd:") > strings.Index(out, "package_update:") {
 		t.Error("bootstrap lifecycle watcher must start before package modules can fail")
 	}
-	if strings.Index(out, "systemd-run --unit=ai-desktops-bootstrap-status") > strings.Index(out, "runcmd:") {
+	if strings.Index(out, "systemd-run --unit=desktopctl-bootstrap-status") > strings.Index(out, "runcmd:") {
 		t.Error("bootstrap lifecycle watcher must start before runcmd")
 	}
 	if strings.Contains(out, "NvChad") || strings.Contains(out, "tmux-plugins/tpm") {
@@ -981,9 +1205,10 @@ func TestRenderCloudInit_withAVDs(t *testing.T) {
 
 	checks := []string{
 		"ansible-playbook",
-		"/opt/ai-desktops/desktop-setup.yml",
+		"/opt/desktopctl/desktop-setup.yml",
 		"base64 -d",
 		"avd-vars.json",
+		"< /dev/null > /var/log/desktopctl-avd-provision.log 2>&1",
 	}
 	for _, want := range checks {
 		if !strings.Contains(out, want) {
@@ -1089,14 +1314,14 @@ func TestRenderCloudInit_bootstrapTiming(t *testing.T) {
 		DesktopID:            "d-timing",
 		Hostname:             "d-timing.desktops.orchael.dev",
 		GitHubOwner:          "acme",
-		GitHubSecretPath:     "/ai-desktops/acme/github",
+		GitHubSecretPath:     "/desktopctl/acme/github",
 		PackagesPreInstalled: true,
-		TailscaleSecretPath:  "/ai-desktops/acme/tailscale/acme",
+		TailscaleSecretPath:  "/desktopctl/acme/tailscale/acme",
 		TailscaleNetwork:     "acme",
 		StepCAServerDNS:      "ca.acme.internal",
 		StepCAFingerprint:    "abc123",
 		StepCAProvisioner:    "desktop",
-		StepCASecretPath:     "/ai-desktops/acme/step-ca/ca.acme.internal",
+		StepCASecretPath:     "/desktopctl/acme/step-ca/ca.acme.internal",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -1106,14 +1331,14 @@ func TestRenderCloudInit_bootstrapTiming(t *testing.T) {
 
 	// All 7 markers must be present, including the optional Tailscale and Step-CA ones.
 	// "start" is invoked unquoted in the script-install block; the rest use quoted args.
-	if !strings.Contains(out, "ai-desktops-ts start") {
+	if !strings.Contains(out, "desktopctl-ts start") {
 		t.Error("missing bootstrap timing marker: start")
 	}
 	for _, marker := range []string{
 		"workspace_ready", "tailscale_ready",
 		"certs_issued", "repos_cloned", "services_started", "complete",
 	} {
-		want := `ai-desktops-ts "` + marker + `"`
+		want := `desktopctl-ts "` + marker + `"`
 		if !strings.Contains(out, want) {
 			t.Errorf("missing bootstrap timing marker: %s", marker)
 		}
@@ -1121,8 +1346,8 @@ func TestRenderCloudInit_bootstrapTiming(t *testing.T) {
 	if !strings.Contains(out, "bootstrap-timing.json") {
 		t.Error("bootstrap timing file path missing from output")
 	}
-	if !strings.Contains(out, "/usr/local/bin/ai-desktops-ts") {
-		t.Error("ai-desktops-ts script installation missing from output")
+	if !strings.Contains(out, "/usr/local/bin/desktopctl-ts") {
+		t.Error("desktopctl-ts script installation missing from output")
 	}
 }
 
@@ -1131,7 +1356,7 @@ func TestRenderCloudInit_preInstalledValidatesNotInstalls(t *testing.T) {
 		DesktopID:            "d-precheck",
 		Hostname:             "d-precheck.desktops.orchael.dev",
 		GitHubOwner:          "acme",
-		GitHubSecretPath:     "/ai-desktops/acme/github",
+		GitHubSecretPath:     "/desktopctl/acme/github",
 		WorkspacePath:        "/workspace",
 		WorkspaceMode:        "efs",
 		EFSFileSystemID:      "fs-123",
@@ -1139,11 +1364,11 @@ func TestRenderCloudInit_preInstalledValidatesNotInstalls(t *testing.T) {
 		AWSRegion:            "us-east-1",
 		PackagesPreInstalled: true,
 		TailscaleNetwork:     "acme-tailnet",
-		TailscaleSecretPath:  "/ai-desktops/acme/tailscale/acme-tailnet",
+		TailscaleSecretPath:  "/desktopctl/acme/tailscale/acme-tailnet",
 		StepCAServerDNS:      "ca.tailnet.ts.net",
 		StepCAFingerprint:    "abcdef",
-		StepCAProvisioner:    "ai-desktops",
-		StepCASecretPath:     "/ai-desktops/acme/step-ca/ca.tailnet.ts.net",
+		StepCAProvisioner:    "desktopctl",
+		StepCASecretPath:     "/desktopctl/acme/step-ca/ca.tailnet.ts.net",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -1155,11 +1380,11 @@ func TestRenderCloudInit_preInstalledValidatesNotInstalls(t *testing.T) {
 	absent := []string{
 		"apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends amazon-efs-utils",
 		"curl -fsSL https://tailscale.com/install.sh",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y step-cli",
-		"/opt/ai-desktops/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends python3-yaml",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y --no-install-recommends openssl",
+		"/opt/desktopctl/apt-with-lock apt-get install -y step-cli",
+		"/opt/desktopctl/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
+		"/opt/desktopctl/apt-with-lock apt-get install -y --allow-downgrades --no-install-recommends",
+		"/opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends python3-yaml",
+		"/opt/desktopctl/apt-with-lock apt-get install -y --no-install-recommends openssl",
 		`wget -q --timeout=60 --tries=3 \`,
 	}
 	for _, want := range absent {
@@ -1189,7 +1414,7 @@ func TestRenderCloudInit_nonPreInstalledHasFallbackInstalls(t *testing.T) {
 		DesktopID:            "d-noprecheck",
 		Hostname:             "d-noprecheck.desktops.orchael.dev",
 		GitHubOwner:          "acme",
-		GitHubSecretPath:     "/ai-desktops/acme/github",
+		GitHubSecretPath:     "/desktopctl/acme/github",
 		WorkspacePath:        "/workspace",
 		WorkspaceMode:        "efs",
 		EFSFileSystemID:      "fs-456",
@@ -1197,11 +1422,11 @@ func TestRenderCloudInit_nonPreInstalledHasFallbackInstalls(t *testing.T) {
 		AWSRegion:            "us-east-1",
 		PackagesPreInstalled: false,
 		TailscaleNetwork:     "acme-tailnet",
-		TailscaleSecretPath:  "/ai-desktops/acme/tailscale/acme-tailnet",
+		TailscaleSecretPath:  "/desktopctl/acme/tailscale/acme-tailnet",
 		StepCAServerDNS:      "ca.tailnet.ts.net",
 		StepCAFingerprint:    "abcdef",
-		StepCAProvisioner:    "ai-desktops",
-		StepCASecretPath:     "/ai-desktops/acme/step-ca/ca.tailnet.ts.net",
+		StepCAProvisioner:    "desktopctl",
+		StepCASecretPath:     "/desktopctl/acme/step-ca/ca.tailnet.ts.net",
 	}
 
 	out, err := RenderCloudInit(cfg)
@@ -1213,8 +1438,8 @@ func TestRenderCloudInit_nonPreInstalledHasFallbackInstalls(t *testing.T) {
 	present := []string{
 		"apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends amazon-efs-utils",
 		"curl -fsSL https://tailscale.com/install.sh",
-		"/opt/ai-desktops/apt-with-lock apt-get install -y step-cli",
-		"/opt/ai-desktops/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
+		"/opt/desktopctl/apt-with-lock apt-get install -y step-cli",
+		"/opt/desktopctl/apt-with-lock dpkg -i /tmp/amazon-cloudwatch-agent.deb",
 	}
 	for _, want := range present {
 		if !strings.Contains(out, want) {
@@ -1264,7 +1489,7 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	out, err := RenderCloudInit(&BootstrapConfig{
 		DesktopID:        "d-profile",
 		GitHubOwner:      "markcallen",
-		GitHubSecretPath: "/ai-desktops/markcallen/github",
+		GitHubSecretPath: "/desktopctl/markcallen/github",
 		DesktopProfile:   "markcallen/ai-desktop-profile",
 	})
 	if err != nil {
@@ -1297,6 +1522,43 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	if strings.Contains(block, "github_token") || strings.Contains(block, "ssh_private_key") {
 		t.Error("profile install block must not embed credentials")
+	}
+}
+
+func TestRenderCloudInit_profileRestoresBakedBallastMCP(t *testing.T) {
+	for _, preinstalled := range []bool{false, true} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID:            "d-ballast-profile",
+			DesktopProfile:       "markcallen/ai-desktop-profile",
+			PackagesPreInstalled: preinstalled,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := strings.Index(out, "bash ./install.sh")
+		setup := strings.Index(out, "/usr/local/bin/ballast setup --target codex")
+		status := strings.Index(out, "/usr/local/bin/ballast setup --status --target codex")
+		clone := strings.Index(out, "# --- clone repositories ---")
+		if preinstalled {
+			if profile < 0 || setup <= profile || status <= setup || clone <= status {
+				t.Fatal("Ballast MCP restoration must follow the profile installer and precede repository cloning")
+			}
+			for _, want := range []string{
+				"if [ -x /usr/local/bin/ballast ]; then",
+				"for codex_home in /home/ubuntu/.codex /home/ubuntu/.config/bridgectl/codex-home; do",
+				"CODEX_HOME=\"$codex_home\"",
+				"codex: SDLC rules configured",
+				"codex: management skill installed $ballast_version",
+				"codex: MCP configured",
+				"skipping post-profile setup for this older AMI",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("Ballast setup must verify both Codex homes: missing %q", want)
+				}
+			}
+		} else if setup >= 0 || status >= 0 {
+			t.Fatal("Ballast setup requires a preinstalled AMI")
+		}
 	}
 }
 
@@ -1353,4 +1615,212 @@ func TestRenderCloudInit_rejectsUnsafeDesktopProfile(t *testing.T) {
 	if _, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-bad", DesktopProfile: "owner/repo;false"}); err == nil {
 		t.Fatal("unsafe profile reference accepted")
 	}
+}
+
+func TestRenderCloudInitPublicNoVNCOwnsTLSAndGuestPorts(t *testing.T) {
+	cfg := &BootstrapConfig{DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev", NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true}
+	out, err := RenderCloudInit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"desktopctl-setup-public-tls", "ufw allow 8443/tcp", "ufw allow 80/tcp", "desktopctl-setup-public-tls prepare 'd-123.console.orchael.dev'", "listen 80 default_server", "--webroot", "renewal-hooks/deploy"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("direct noVNC bootstrap missing %q", want)
+		}
+	}
+	for _, obsolete := range []string{"--standalone", "systemctl stop nginx"} {
+		if strings.Contains(publicNoVNCTLSScript, obsolete) {
+			t.Errorf("public noVNC script contains obsolete bootstrap step %q", obsolete)
+		}
+	}
+	cfg.PublicNoVNCHTTP01Handoff = false
+	out, err = RenderCloudInit(cfg)
+	if err != nil || !strings.Contains(out, "desktopctl-setup-public-tls automatic 'd-123.console.orchael.dev'") {
+		t.Fatal("existing public noVNC callers must retain automatic issuance")
+	}
+	cfg.Hostname = "bad; reboot"
+	if _, err := RenderCloudInit(cfg); err == nil {
+		t.Fatal("unsafe direct hostname accepted")
+	}
+}
+
+func TestRenderCloudInitInstallsFullPublicNoVNCScript(t *testing.T) {
+	cfg := &BootstrapConfig{
+		DesktopID: "d-direct", Hostname: "d-123.console.orchael.dev",
+		NoDNS: true, PackagesPreInstalled: true, PublicNoVNC: true, PublicNoVNCHTTP01Handoff: true,
+	}
+	rendered, err := RenderCloudInit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatal(err)
+	}
+	const opener = "cat >/usr/local/bin/desktopctl-setup-public-tls <<'"
+	for _, entry := range doc.RunCmd {
+		command, ok := entry.(string)
+		if !ok || !strings.HasPrefix(command, opener) {
+			continue
+		}
+		firstLine, contents, _ := strings.Cut(command, "\n")
+		delimiter := strings.TrimSuffix(strings.TrimPrefix(firstLine, opener), "'")
+		// The shell ends the outer heredoc at the first line matching its delimiter.
+		installed, _, found := strings.Cut(contents, "\n"+delimiter+"\n")
+		if !found || strings.TrimRight(installed, "\n") != strings.TrimRight(publicNoVNCTLSScript, "\n") {
+			t.Fatal("cloud-init installed an incomplete public noVNC script")
+		}
+		return
+	}
+	t.Fatal("public noVNC script installation missing from runcmd")
+}
+
+func TestPublicNoVNCTLSSelectsDesktopVirtualHost(t *testing.T) {
+	for _, location := range []string{
+		`location /novnc/ { auth_request /_auth/verify; proxy_pass http://127.0.0.1:6080/; }`,
+		`location / { auth_request /_auth/verify; proxy_pass http://127.0.0.1:6080/; proxy_set_header Upgrade $http_upgrade; }`,
+	} {
+		t.Run(location, func(t *testing.T) {
+			dir := t.TempDir()
+			site := filepath.Join(dir, "novnc")
+			auth := filepath.Join(dir, "auth.json")
+			initial := `server {
+ listen 80;
+ server_name default;
+}
+server {
+ listen 443 ssl;
+ listen [::]:443 ssl;
+ server_name default;
+ ssl_certificate /old/fullchain.pem;
+ ssl_certificate_key /old/privkey.pem;
+ ` + location + `
+ location = /access { proxy_pass http://127.0.0.1:8898/access; }
+}`
+			if err := os.WriteFile(site, []byte(initial), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(auth, []byte(`{"base_url":"https://default:8443"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			parts := strings.SplitN(publicNoVNCTLSScript, "python3 - \"$domain\" <<'PY'\n", 2)
+			if len(parts) != 2 {
+				t.Fatal("TLS configuration Python block not found")
+			}
+			script := strings.SplitN(parts[1], "\nPY\n", 2)[0]
+			script = strings.ReplaceAll(script, "'/etc/nginx/sites-available/novnc'", strconv.Quote(site))
+			script = strings.ReplaceAll(script, "'/etc/novnc-auth/config.json'", strconv.Quote(auth))
+			command := exec.Command("python3", "-c", script, "d-direct.console.orchael.dev")
+			if out, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("TLS configuration: %v: %s", err, out)
+			}
+			out, err := os.ReadFile(site)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"listen 8080;", "listen 8443 ssl;", "listen [::]:8443 ssl;", "server_name d-direct.console.orchael.dev;", "/etc/letsencrypt/live/d-direct.console.orchael.dev/fullchain.pem", "alias /usr/share/novnc/;"} {
+				if !strings.Contains(string(out), want) {
+					t.Errorf("configured nginx missing %q", want)
+				}
+			}
+			if strings.Contains(string(out), "listen 443") {
+				t.Fatal("public noVNC retained the baked HTTPS listener")
+			}
+			config, err := os.ReadFile(auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(config), "https://d-direct.console.orchael.dev:8443") {
+				t.Fatal("generation URL does not match the TLS listener")
+			}
+
+		})
+	}
+}
+
+func TestPublicNoVNCShellHandoff(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"bin", "etc/nginx/sites-available", "etc/nginx/sites-enabled", "etc/nginx/conf.d", "etc/novnc-auth", "etc/letsencrypt/renewal", "var/lib", "run/lock"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("etc/nginx/sites-available/novnc", "server {\n listen 443 ssl;\n server_name old;\n location / { auth_request /_auth/verify; }\n}\n")
+	write("etc/novnc-auth/config.json", "{}")
+	for _, name := range []string{"nginx", "ufw", "systemctl", "systemd-run"} {
+		write("bin/"+name, "#!/bin/sh\nexit 0\n")
+	}
+	write("bin/certbot", "#!/bin/sh\ntest \"$1 $2\" = 'certonly --webroot' || exit 2\nprintf '%s\\n' \"$*\" >>\"$TEST_CERTBOT_LOG\"\ntest \"$TEST_FAIL_CERTBOT\" != yes\n")
+	script := strings.NewReplacer("/etc/", dir+"/etc/", "/var/", dir+"/var/", "/run/lock/", dir+"/run/lock/").Replace(publicNoVNCTLSScript)
+	write("bootstrap", script)
+	log := filepath.Join(dir, "certbot")
+	run := func(want bool, fail string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("bash", append([]string{filepath.Join(dir, "bootstrap")}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "TEST_CERTBOT_LOG="+log, "TEST_FAIL_CERTBOT="+fail)
+		output, err := cmd.CombinedOutput()
+		if (err == nil) != want {
+			t.Fatalf("%s: %v: %s", args[0], err, output)
+		}
+	}
+	missing := func(path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent, stat error: %v", path, err)
+		}
+	}
+	domain := "desktop.example.com"
+	probe, body := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	enabled := filepath.Join(dir, "etc/nginx/sites-enabled/novnc")
+	run(true, "", "prepare", domain, "operator@example.com")
+	run(false, "", "issue", domain, probe)
+	run(false, "", "probe", "different.example.com", probe, body)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
+	file := filepath.Join(dir, "var/www/desktopctl-acme/.well-known/acme-challenge/desktopctl-"+probe)
+	expired := time.Now().Add(-21 * time.Minute)
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(false, "", "issue", domain, probe)
+	missing(log)
+	run(true, "", "probe", domain, probe, body)
+	run(true, "", "expire", domain, probe)
+	fresh, err := os.ReadFile(file)
+	if err != nil || string(fresh) != body {
+		t.Fatalf("an old expiration timer removed the refreshed probe: %v", err)
+	}
+	if err := os.Chtimes(file, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "", "expire", domain, probe)
+	missing(file)
+	run(true, "", "probe", domain, probe, body)
+	run(false, "yes", "issue", domain, probe)
+	missing(enabled)
+	run(true, "", "issue", domain, probe)
+	if _, err := os.Readlink(enabled); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(out), "--server https://acme-v02.api.letsencrypt.org/directory") || !strings.Contains(string(out), "--keep-until-expiring") {
+		t.Fatalf("expected production issuance to reuse an existing production certificate: %v", err)
+	}
+	write("etc/letsencrypt/renewal/"+domain+".conf", "server = https://acme-staging-v02.api.letsencrypt.org/directory\n")
+	run(true, "", "issue", domain, probe)
+	out, err = os.ReadFile(log)
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "--force-renewal") {
+		t.Fatalf("expected production issuance to replace the staging lineage: %v", err)
+	}
+	run(true, "", "cleanup", domain, probe)
+	missing(file)
+	run(false, "", "issue", domain, probe)
 }

@@ -1,5 +1,5 @@
 // Package awsx provides thin wrappers around the AWS SDK v2 for operations
-// used by the ai-desktops CLI. All functions accept a context.Context.
+// used by the desktopctl CLI. All functions accept a context.Context.
 package awsx
 
 import (
@@ -67,16 +67,22 @@ func BucketExists(ctx context.Context, cfg aws.Config, bucket string) (bool, err
 
 // EnsureBucket creates the S3 bucket if it does not already exist, then
 // configures versioning, SSE, and public-access-block.
-func EnsureBucket(ctx context.Context, cfg aws.Config, bucket, region string) error {
+func EnsureBucket(ctx context.Context, cfg aws.Config, bucket, region string, allowExisting bool) error {
 	c := s3.NewFromConfig(cfg)
 
 	_, err := c.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	if err == nil && !allowExisting {
+		return fmt.Errorf("state bucket %q already exists; fresh bootstrap refuses reuse", bucket)
+	}
 	if err != nil {
 		var notFound *s3types.NotFound
 		var noSuchBucket *s3types.NoSuchBucket
 		var httpErr *smithyhttp.ResponseError
 		if errors.As(err, &httpErr) && httpErr.HTTPStatusCode() == 301 {
-			// Bucket exists in a different region — nothing to create.
+			if !allowExisting {
+				return fmt.Errorf("state bucket %q already exists in another region; fresh bootstrap refuses reuse", bucket)
+			}
+			// Intentional reuse across regions.
 			return nil
 		}
 		if !errors.As(err, &notFound) && !errors.As(err, &noSuchBucket) {
@@ -132,8 +138,8 @@ func EnsureBucket(ctx context.Context, cfg aws.Config, bucket, region string) er
 	// Merge desired tags into the existing tag set so we don't overwrite tags
 	// applied by other tools (e.g. cost allocation tags set by Pulumi or AWS).
 	desiredTags := map[string]string{
-		"managed-by":  "ai-desktops",
-		"ai-desktops": "true",
+		"managed-by": "desktopctl",
+		"desktopctl": "true",
 	}
 	existing, err := c.GetBucketTagging(ctx, &s3.GetBucketTaggingInput{Bucket: aws.String(bucket)})
 	var mergedTags []s3types.Tag
@@ -223,10 +229,14 @@ func EnsureTable(ctx context.Context, cfg aws.Config, tableName string) error {
 
 // AMIInfo holds basic descriptive metadata for an EC2 AMI.
 type AMIInfo struct {
-	ID          string
-	Name        string
-	Description string
-	CreatedAt   string
+	OwnerID, Architecture, IMDSSupport string
+	Tags                               map[string]string
+	ID                                 string
+	Name                               string
+	Description                        string
+	CreatedAt                          string
+	Public                             bool
+	State                              string
 }
 
 // DescribeAMI returns metadata for the given AMI ID.
@@ -242,26 +252,37 @@ func DescribeAMI(ctx context.Context, cfg aws.Config, amiID string) (*AMIInfo, e
 		return nil, fmt.Errorf("AMI %s not found", amiID)
 	}
 	img := out.Images[0]
+	tags := make(map[string]string, len(img.Tags))
+	for _, tag := range img.Tags {
+		tags[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+	}
 	return &AMIInfo{
+		OwnerID: aws.ToString(img.OwnerId), Architecture: string(img.Architecture), IMDSSupport: string(img.ImdsSupport), Tags: tags,
 		ID:          aws.ToString(img.ImageId),
 		Name:        aws.ToString(img.Name),
 		Description: aws.ToString(img.Description),
 		CreatedAt:   aws.ToString(img.CreationDate),
+		Public:      aws.ToBool(img.Public),
+		State:       string(img.State),
 	}, nil
 }
 
 // FindLatestAMI returns the most-recent AMI matching the given name pattern and
 // owner. namePattern supports the EC2 wildcard syntax (e.g. "my-ami-v1.2.*").
-func FindLatestAMI(ctx context.Context, cfg aws.Config, namePattern, owner string) (string, error) {
+func FindLatestAMI(ctx context.Context, cfg aws.Config, namePattern, owner string, publicOnly ...bool) (string, error) {
 	c := ec2.NewFromConfig(cfg)
+	filters := []ec2types.Filter{
+		{Name: aws.String("name"), Values: []string{namePattern}},
+		{Name: aws.String("root-device-type"), Values: []string{"ebs"}},
+		{Name: aws.String("virtualization-type"), Values: []string{"hvm"}},
+		{Name: aws.String("state"), Values: []string{"available"}},
+	}
+	if len(publicOnly) > 0 && publicOnly[0] {
+		filters = append(filters, ec2types.Filter{Name: aws.String("is-public"), Values: []string{"true"}})
+	}
 	out, err := c.DescribeImages(ctx, &ec2.DescribeImagesInput{
-		Owners: []string{owner},
-		Filters: []ec2types.Filter{
-			{Name: aws.String("name"), Values: []string{namePattern}},
-			{Name: aws.String("root-device-type"), Values: []string{"ebs"}},
-			{Name: aws.String("virtualization-type"), Values: []string{"hvm"}},
-			{Name: aws.String("state"), Values: []string{"available"}},
-		},
+		Owners:  []string{owner},
+		Filters: filters,
 	})
 	if err != nil {
 		return "", fmt.Errorf("describe images: %w", err)
@@ -280,7 +301,7 @@ func FindLatestAMI(ctx context.Context, cfg aws.Config, namePattern, owner strin
 }
 
 // FindSubnetByTag returns the subnet ID of the first subnet tagged with
-// Name=ai-desktops-subnet and environment=<environment>. This locates the
+// Name=desktopctl-subnet and environment=<environment>. This locates the
 // subnet created by the foundation Pulumi stack so Packer can launch its
 // build instance inside the project VPC rather than requiring a default VPC.
 // Returns ("", nil) when no matching subnet is found so the caller can decide
@@ -289,7 +310,7 @@ func FindSubnetByTag(ctx context.Context, cfg aws.Config, environment string) (s
 	c := ec2.NewFromConfig(cfg)
 	out, err := c.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{
 		Filters: []ec2types.Filter{
-			{Name: aws.String("tag:Name"), Values: []string{"ai-desktops-subnet"}},
+			{Name: aws.String("tag:Name"), Values: []string{"desktopctl-subnet"}},
 			{Name: aws.String("tag:environment"), Values: []string{environment}},
 			{Name: aws.String("state"), Values: []string{"available"}},
 		},
@@ -396,6 +417,10 @@ func InstanceState(ctx context.Context, cfg aws.Config, instanceID string) (stri
 type EC2InstanceStatus struct {
 	State                 string
 	ImageID               string
+	InstanceType          string
+	SubnetID              string
+	SecurityGroupIDs      []string
+	NestedVirtualization  string
 	PublicIP              string
 	StateTransitionReason string
 	InstanceLifecycle     string
@@ -418,6 +443,8 @@ func InstanceStatus(ctx context.Context, cfg aws.Config, instanceID string) (*EC
 	inst := out.Reservations[0].Instances[0]
 	status := &EC2InstanceStatus{
 		ImageID:               aws.ToString(inst.ImageId),
+		InstanceType:          string(inst.InstanceType),
+		SubnetID:              aws.ToString(inst.SubnetId),
 		PublicIP:              aws.ToString(inst.PublicIpAddress),
 		StateTransitionReason: aws.ToString(inst.StateTransitionReason),
 		InstanceLifecycle:     string(inst.InstanceLifecycle),
@@ -425,6 +452,12 @@ func InstanceStatus(ctx context.Context, cfg aws.Config, instanceID string) (*EC
 	}
 	if inst.HibernationOptions != nil {
 		status.HibernationConfigured = aws.ToBool(inst.HibernationOptions.Configured)
+	}
+	for _, group := range inst.SecurityGroups {
+		status.SecurityGroupIDs = append(status.SecurityGroupIDs, aws.ToString(group.GroupId))
+	}
+	if inst.CpuOptions != nil {
+		status.NestedVirtualization = string(inst.CpuOptions.NestedVirtualization)
 	}
 	state := inst.State
 	if state == nil {
@@ -472,8 +505,9 @@ func InstanceRunning(ctx context.Context, cfg aws.Config, instanceID string) (bo
 	return state == string(ec2types.InstanceStateNameRunning), nil
 }
 
-// UpsertARecord points hostname at ip in the public Route53 hosted zone.
-func UpsertARecord(ctx context.Context, cfg aws.Config, zoneName, hostname, ip string) error {
+// UpsertARecord points hostname at ip in the selected public Route53 hosted zone.
+// A pinned zone ID takes precedence over a name lookup for new installations.
+func UpsertARecord(ctx context.Context, cfg aws.Config, zoneName, zoneID, hostname, ip string) error {
 	if zoneName == "" {
 		return fmt.Errorf("zone name is required")
 	}
@@ -484,27 +518,9 @@ func UpsertARecord(ctx context.Context, cfg aws.Config, zoneName, hostname, ip s
 		return fmt.Errorf("IP address is required")
 	}
 	c := route53.NewFromConfig(cfg)
-	zoneDNSName := ensureTrailingDot(zoneName)
-	zones, err := c.ListHostedZonesByName(ctx, &route53.ListHostedZonesByNameInput{
-		DNSName:  aws.String(zoneDNSName),
-		MaxItems: aws.Int32(100),
-	})
+	hostedZoneID, err := selectPublicHostedZoneID(ctx, c, zoneName, zoneID)
 	if err != nil {
-		return fmt.Errorf("find Route53 zone %s: %w", zoneName, err)
-	}
-	var hostedZoneID *string
-	for _, zone := range zones.HostedZones {
-		if aws.ToString(zone.Name) != zoneDNSName {
-			continue
-		}
-		if zone.Config != nil && zone.Config.PrivateZone {
-			continue
-		}
-		hostedZoneID = zone.Id
-		break
-	}
-	if hostedZoneID == nil {
-		return fmt.Errorf("public Route53 zone %q not found", zoneName)
+		return err
 	}
 	_, err = c.ChangeResourceRecordSets(ctx, &route53.ChangeResourceRecordSetsInput{
 		HostedZoneId: hostedZoneID,
@@ -528,6 +544,44 @@ func UpsertARecord(ctx context.Context, cfg aws.Config, zoneName, hostname, ip s
 		return fmt.Errorf("upsert Route53 A record %s -> %s: %w", hostname, ip, err)
 	}
 	return nil
+}
+
+type hostedZoneLookup interface {
+	GetHostedZone(context.Context, *route53.GetHostedZoneInput, ...func(*route53.Options)) (*route53.GetHostedZoneOutput, error)
+	ListHostedZonesByName(context.Context, *route53.ListHostedZonesByNameInput, ...func(*route53.Options)) (*route53.ListHostedZonesByNameOutput, error)
+}
+
+func selectPublicHostedZoneID(ctx context.Context, c hostedZoneLookup, zoneName, zoneID string) (*string, error) {
+	zoneDNSName := ensureTrailingDot(zoneName)
+	var hostedZoneID *string
+	if zoneID != "" {
+		zone, err := c.GetHostedZone(ctx, &route53.GetHostedZoneInput{Id: aws.String(zoneID)})
+		if err != nil {
+			return nil, fmt.Errorf("get pinned Route53 zone %s: %w", zoneID, err)
+		}
+		if zone.HostedZone == nil || aws.ToString(zone.HostedZone.Name) != zoneDNSName || (zone.HostedZone.Config != nil && zone.HostedZone.Config.PrivateZone) {
+			return nil, fmt.Errorf("pinned Route53 zone %q does not match public zone %q", zoneID, zoneName)
+		}
+		hostedZoneID = zone.HostedZone.Id
+	} else {
+		zones, err := c.ListHostedZonesByName(ctx, &route53.ListHostedZonesByNameInput{
+			DNSName:  aws.String(zoneDNSName),
+			MaxItems: aws.Int32(100),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("find Route53 zone %s: %w", zoneName, err)
+		}
+		for _, zone := range zones.HostedZones {
+			if aws.ToString(zone.Name) == zoneDNSName && (zone.Config == nil || !zone.Config.PrivateZone) {
+				hostedZoneID = zone.Id
+				break
+			}
+		}
+	}
+	if hostedZoneID == nil {
+		return nil, fmt.Errorf("public Route53 zone %q not found", zoneName)
+	}
+	return hostedZoneID, nil
 }
 
 func ensureTrailingDot(s string) string {

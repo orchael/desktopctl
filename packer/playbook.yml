@@ -1,5 +1,5 @@
 ---
-- name: Install ai-desktops toolchain on novnc-desktop base AMI
+- name: Install desktopctl toolchain on novnc-desktop base AMI
   hosts: all
   become: true
 
@@ -30,6 +30,20 @@
         that: uv_version is defined and uv_version | length > 0
         fail_msg: "uv_version must be set via --extra-vars (defined in packer/variables.pkrvars.hcl)"
 
+    - name: Require pinned toolchain artifacts
+      ansible.builtin.assert:
+        that:
+          - go_sha256 is defined and go_sha256 is match('^[0-9a-f]{64}$')
+          - uv_sha256 is defined and uv_sha256 is match('^[0-9a-f]{64}$')
+          - rustup_sha256 is defined and rustup_sha256 is match('^[0-9a-f]{64}$')
+          - awscli_sha256 is defined and awscli_sha256 is match('^[0-9a-f]{64}$')
+          - nvm_ref is defined and nvm_ref is match('^[0-9a-f]{40}$')
+          - pyenv_ref is defined and pyenv_ref is match('^[0-9a-f]{40}$')
+          - rustup_version is defined and rustup_version | length > 0
+          - rust_toolchain_version is defined and rust_toolchain_version | length > 0
+          - nodejs_version is defined and nodejs_version | length > 0
+          - awscli_version is defined and awscli_version | length > 0
+
     - name: Require flutter_version
       ansible.builtin.assert:
         that: flutter_version is defined and flutter_version | length > 0
@@ -45,6 +59,20 @@
         that: bridgectl_version is defined and bridgectl_version | length > 0
         fail_msg: "bridgectl_version must be set via --extra-vars (defined in packer/variables.pkrvars.hcl)"
 
+    - name: Require pinned Ballast v6.0 release
+      ansible.builtin.assert:
+        that:
+          - ballast_version is defined and ballast_version is match('^v6\.0\.[0-9]+$')
+          - ballast_sha256 is defined and ballast_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "ballast_version and ballast_sha256 must match a verified Ballast v6.0 release archive"
+
+    - name: Require pinned Bilge release
+      ansible.builtin.assert:
+        that:
+          - bilge_version is defined and bilge_version is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+          - bilge_sha256 is defined and bilge_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "bilge_version and bilge_sha256 must match the verified release archive"
+
     - name: Require tailscale_version
       ansible.builtin.assert:
         that: tailscale_version is defined and tailscale_version | length > 0
@@ -54,6 +82,11 @@
       ansible.builtin.assert:
         that: helm_version is defined and helm_version | length > 0
         fail_msg: "helm_version must be set via --extra-vars (defined in packer/variables.pkrvars.hcl)"
+
+    - name: Require helm_sha256
+      ansible.builtin.assert:
+        that: helm_sha256 is defined and helm_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "helm_sha256 must be a SHA-256 hex digest set via --extra-vars"
 
     - name: Require terraform_version
       ansible.builtin.assert:
@@ -88,6 +121,23 @@
         done
       changed_when: false
       timeout: 300
+
+    # The EC2 regional mirror intermittently returns 503 for Noble packages.
+    # Use Ubuntu's main archive during the bake so all apt tasks share it.
+    - name: Use Ubuntu main archive instead of the EC2 regional mirror
+      ansible.builtin.replace:
+        path: /etc/apt/sources.list.d/ubuntu.sources
+        regexp: 'http://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu'
+        replace: 'https://archive.ubuntu.com/ubuntu'
+
+    - name: Retry transient apt download failures during the AMI bake
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/80-desktopctl-retries
+        content: |
+          Acquire::Retries "3";
+        owner: root
+        group: root
+        mode: "0644"
 
     - name: Update apt cache
       ansible.builtin.apt:
@@ -176,18 +226,32 @@
         path: /tmp/efs-utils-installer.sh
         state: absent
 
-    - name: Check for Pantheon dock binary
-      ansible.builtin.stat:
-        path: /usr/bin/io.elementary.dock
-      register: pantheon_dock_binary
-
-    - name: Disable Pantheon dock in VNC sessions
+    # The dock steals keyboard focus in VNC sessions. Tell Gala not to launch
+    # or wait for it; removing its execute bit leaves Gala waiting for a panel
+    # that cannot start and can leave Wingpanel's Applications menu invisible.
+    - name: Ensure Pantheon user config directory exists
       ansible.builtin.file:
-        path: /usr/bin/io.elementary.dock
+        path: /home/ubuntu/.config
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+
+    - name: Configure Pantheon shell for VNC
+      ansible.builtin.copy:
+        dest: /home/ubuntu/.config/io.elementary.desktop.wm.shell
+        owner: ubuntu
+        group: ubuntu
         mode: "0644"
-      when:
-        - ansible_facts['distribution'] == 'Ubuntu'
-        - pantheon_dock_binary.stat.exists
+        content: |
+          [io.elementary.wingpanel]
+          launch-on-x=true
+          args=io.elementary.wingpanel
+          wait-for-n-panels=1
+
+          [io.elementary.dock]
+          launch-on-x=false
+          args=io.elementary.dock
 
     - name: Install Docker prerequisites
       ansible.builtin.apt:
@@ -198,23 +262,23 @@
         state: present
 
     - name: Add Docker GPG key
-      ansible.builtin.shell: |
-        install -m 0755 -d /etc/apt/keyrings
-        curl -fsSL https://download.docker.com/linux/ubuntu/gpg | \
-          gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-        chmod a+r /etc/apt/keyrings/docker.gpg
-      args:
-        creates: /etc/apt/keyrings/docker.gpg
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Get Debian package architecture for Docker
+      ansible.builtin.command: dpkg --print-architecture
+      register: docker_arch
+      changed_when: false
 
     - name: Add Docker apt repository
-      ansible.builtin.shell: |
-        echo \
-          "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
-          https://download.docker.com/linux/ubuntu \
-          $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-          tee /etc/apt/sources.list.d/docker.list > /dev/null
-      args:
-        creates: /etc/apt/sources.list.d/docker.list
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/docker.list
+        content: >-
+          deb [arch={{ docker_arch.stdout }} signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+        mode: "0644"
 
     - name: Update apt cache after adding Docker repo
       ansible.builtin.apt:
@@ -268,20 +332,49 @@
         state: absent
 
     - name: Install pinned Go version
-      ansible.builtin.shell: |
-        curl -fsSL https://go.dev/dl/go{{ go_version }}.linux-amd64.tar.gz | \
-          tar -xzf - -C /usr/local/
-        echo 'export PATH=$PATH:/usr/local/go/bin' > /etc/profile.d/golang.sh
+      ansible.builtin.get_url:
+        url: https://go.dev/dl/go{{ go_version }}.linux-amd64.tar.gz
+        dest: /tmp/desktopctl-go.tar.gz
+        checksum: sha256:{{ go_sha256 }}
+        mode: "0644"
+
+    - name: Extract pinned Go version
+      ansible.builtin.unarchive:
+        src: /tmp/desktopctl-go.tar.gz
+        dest: /usr/local
+        remote_src: true
+        creates: /usr/local/go/bin/go
+
+    - name: Add Go to system PATH
+      ansible.builtin.copy:
+        dest: /etc/profile.d/golang.sh
+        content: 'export PATH="$PATH:/usr/local/go/bin"'
+        mode: "0644"
+
+    - name: Download pinned uv archive
+      ansible.builtin.get_url:
+        url: https://github.com/astral-sh/uv/releases/download/{{ uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz
+        dest: /tmp/desktopctl-uv.tar.gz
+        checksum: sha256:{{ uv_sha256 }}
+        mode: "0644"
+
+    - name: Ensure ubuntu local bin exists
+      ansible.builtin.file:
+        path: /home/ubuntu/.local/bin
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
 
     - name: Install uv (Python package manager) at pinned version
-      ansible.builtin.shell: |
-        curl -LsSf "https://astral.sh/uv/{{ uv_version }}/install.sh" | sh
-      args:
+      ansible.builtin.unarchive:
+        src: /tmp/desktopctl-uv.tar.gz
+        dest: /home/ubuntu/.local/bin
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        owner: ubuntu
+        group: ubuntu
         creates: /home/ubuntu/.local/bin/uv
-        executable: /bin/bash
-      become_user: ubuntu
-      environment:
-        HOME: /home/ubuntu
 
     - name: Link uv into system PATH
       ansible.builtin.file:
@@ -341,12 +434,12 @@
         mode: "0644"
 
     - name: Allow flutterusers group to run git in /opt/flutter (git safe.directory)
-      ansible.builtin.shell: |
-        git config --system --get-all safe.directory | grep -qxF /opt/flutter || \
-          git config --system --add safe.directory /opt/flutter
-      args:
-        executable: /bin/bash
-      changed_when: false
+      community.general.git_config:
+        name: safe.directory
+        value: /opt/flutter
+        scope: system
+        state: present
+        add_mode: add
 
     - name: Run flutter precache for linux and web targets
       ansible.builtin.shell: |
@@ -388,18 +481,24 @@
         create: true
         mode: "0644"
 
-    - name: Append Android SDK bin dirs to PATH in /etc/environment
-      ansible.builtin.shell: |
-        if ! grep -q '/opt/android-sdk' /etc/environment; then
-          sed -i 's|^PATH="\(.*\)"$|PATH="\1:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator"|' /etc/environment
-        fi
-      args:
-        executable: /bin/bash
-      changed_when: false
+    - name: Read PATH before appending Android SDK bin dirs
+      ansible.builtin.slurp:
+        src: /etc/environment
+      register: android_environment
+
+    - name: Update PATH with Android SDK bin dirs in /etc/environment
+      ansible.builtin.replace:
+        path: /etc/environment
+        regexp: '^(PATH="[^"]*)"$'
+        replace: '\1:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator"'
+      when: "'/opt/android-sdk/cmdline-tools/latest/bin' not in (android_environment.content | b64decode)"
 
     - name: Accept Android SDK licenses
       ansible.builtin.shell: |
+        set -o pipefail
         yes | runuser -l ubuntu -c 'ANDROID_HOME=/opt/android-sdk /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses'
+        sdkmanager_rc=${PIPESTATUS[1]}
+        test "$sdkmanager_rc" -eq 0
       args:
         executable: /bin/bash
       changed_when: false
@@ -428,11 +527,21 @@
       changed_when: false
 
     - name: Install AWS CLI v2
-      ansible.builtin.shell: |
-        curl -fsSL 'https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip' -o '/tmp/awscliv2.zip'
-        unzip -q /tmp/awscliv2.zip -d /tmp
-        /tmp/aws/install
-        rm -rf /tmp/awscliv2.zip /tmp/aws
+      ansible.builtin.get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64-{{ awscli_version }}.zip
+        dest: /tmp/desktopctl-awscliv2.zip
+        checksum: sha256:{{ awscli_sha256 }}
+        mode: "0644"
+
+    - name: Extract AWS CLI v2
+      ansible.builtin.unarchive:
+        src: /tmp/desktopctl-awscliv2.zip
+        dest: /tmp
+        remote_src: true
+        creates: /tmp/aws/install
+
+    - name: Install pinned AWS CLI v2
+      ansible.builtin.command: /tmp/aws/install
       args:
         creates: /usr/local/bin/aws
 
@@ -451,6 +560,10 @@
         name: android-studio
         classic: true
         state: present
+      register: android_studio_snap
+      until: android_studio_snap is succeeded
+      retries: 5
+      delay: 30
 
     - name: Install Homebrew for Linux
       ansible.builtin.shell: |
@@ -470,33 +583,105 @@
             eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           fi
 
-    - name: Trust everydaydevopsio/ballast Homebrew tap before loading it
-      ansible.builtin.command: >-
-        /home/linuxbrew/.linuxbrew/bin/brew trust --tap everydaydevopsio/ballast
-      changed_when: false
-      become: false
+    - name: Download pinned Ballast release
+      ansible.builtin.get_url:
+        url: "https://github.com/everydaydevopsio/ballast/releases/download/{{ ballast_version }}/ballast_{{ ballast_version | regex_replace('^v', '') }}_linux_amd64.tar.gz"
+        dest: "/tmp/desktopctl-ballast-{{ ballast_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ ballast_sha256 }}"
+        mode: "0644"
 
-    - name: Tap everydaydevopsio/ballast Homebrew tap
-      ansible.builtin.shell: |
-        set -euo pipefail
-        /home/linuxbrew/.linuxbrew/bin/brew tap everydaydevopsio/ballast
-      args:
-        creates: /home/linuxbrew/.linuxbrew/Library/Taps/everydaydevopsio/homebrew-ballast
-        executable: /bin/bash
-      become: false
+    - name: Create Ballast extraction directory
+      ansible.builtin.file:
+        path: "/tmp/desktopctl-ballast-{{ ballast_version }}"
+        state: directory
+        mode: "0755"
 
-    - name: Install ballast via Homebrew
-      ansible.builtin.shell: |
-        /home/linuxbrew/.linuxbrew/bin/brew install everydaydevopsio/ballast/ballast
-      args:
-        creates: /home/linuxbrew/.linuxbrew/bin/ballast
-      become: false
+    - name: Extract pinned Ballast release
+      ansible.builtin.unarchive:
+        src: "/tmp/desktopctl-ballast-{{ ballast_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-ballast-{{ ballast_version }}"
+        remote_src: true
+        creates: "/tmp/desktopctl-ballast-{{ ballast_version }}/ballast"
 
-    - name: Install Helm via Homebrew
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/brew install helm
-      args:
-        creates: /home/linuxbrew/.linuxbrew/bin/helm
-      become: false
+    - name: Install pinned Ballast binary
+      ansible.builtin.copy:
+        src: "/tmp/desktopctl-ballast-{{ ballast_version }}/ballast"
+        dest: /usr/local/bin/ballast
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download pinned Bilge release
+      ansible.builtin.get_url:
+        url: "https://github.com/everydaydevopsio/bilge-pump/releases/download/{{ bilge_version }}/bilge-{{ bilge_version | regex_replace('^v', '') }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-bilge-{{ bilge_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ bilge_sha256 }}"
+        mode: "0644"
+
+    - name: Create Bilge extraction directory
+      ansible.builtin.file:
+        path: "/tmp/desktopctl-bilge-{{ bilge_version }}"
+        state: directory
+        mode: "0755"
+
+    - name: Extract pinned Bilge release
+      ansible.builtin.unarchive:
+        src: "/tmp/desktopctl-bilge-{{ bilge_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/desktopctl-bilge-{{ bilge_version }}"
+        remote_src: true
+        creates: "/tmp/desktopctl-bilge-{{ bilge_version }}/bilge"
+
+    - name: Install Bilge and its Linux task executables
+      ansible.builtin.copy:
+        src: "/tmp/desktopctl-bilge-{{ bilge_version }}/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - bilge
+        - bilge-linux
+        - dev-cache
+        - git-cleaner
+
+    - name: Download pinned Helm release
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ helm_sha256 }}"
+        mode: "0644"
+
+    - name: Create Helm extraction directory
+      ansible.builtin.file:
+        path: /tmp/desktopctl-helm
+        state: directory
+        mode: "0755"
+
+    - name: Extract pinned Helm release
+      ansible.builtin.unarchive:
+        src: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp/desktopctl-helm
+        remote_src: true
+        creates: /tmp/desktopctl-helm/linux-amd64/helm
+
+    - name: Install pinned Helm binary
+      ansible.builtin.copy:
+        src: /tmp/desktopctl-helm/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Remove Helm build files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        - /tmp/desktopctl-helm
 
     - name: Install tfenv via Homebrew
       ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/brew install tfenv
@@ -538,23 +723,16 @@
       environment:
         TFENV_CONFIG_DIR: /home/ubuntu/.config/tfenv
       when: not tfenv_version_file.stat.exists or (tfenv_selected_version.content | b64decode | trim) != terraform_version
-
-    - name: Get latest nvm release version
-      ansible.builtin.uri:
-        url: https://api.github.com/repos/nvm-sh/nvm/releases/latest
-        method: GET
-        return_content: true
-        headers:
-          Accept: application/vnd.github.v3+json
-      register: nvm_latest_release
-      changed_when: false
+      changed_when: true
 
     - name: Install nvm for ubuntu user
-      ansible.builtin.shell: |
-        curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/{{ nvm_latest_release.json.tag_name }}/install.sh | bash
-      args:
-        creates: /home/ubuntu/.nvm/nvm.sh
-      become: false
+      ansible.builtin.git:
+        repo: https://github.com/nvm-sh/nvm.git
+        dest: /home/ubuntu/.nvm
+        version: "{{ nvm_ref }}"
+        update: false
+      become: true
+      become_user: ubuntu
 
     - name: Add nvm to login shell PATH via /etc/profile.d
       ansible.builtin.copy:
@@ -567,12 +745,32 @@
           [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
           [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"
 
-    - name: Install Rust via rustup for ubuntu user
-      ansible.builtin.shell: |
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+    - name: Initialize nvm in interactive Bash shells
+      ansible.builtin.blockinfile:
+        path: /home/ubuntu/.bashrc
+        marker: "# {mark} desktopctl nvm"
+        block: |
+          export NVM_DIR="$HOME/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+          [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"
+      become: true
+      become_user: ubuntu
+
+    - name: Download pinned rustup-init
+      ansible.builtin.get_url:
+        url: https://static.rust-lang.org/rustup/archive/{{ rustup_version }}/x86_64-unknown-linux-gnu/rustup-init
+        dest: /tmp/rustup-init
+        checksum: sha256:{{ rustup_sha256 }}
+        mode: "0755"
+
+    - name: Install Rust via pinned rustup-init for ubuntu user
+      ansible.builtin.command: /tmp/rustup-init -y --no-modify-path --default-toolchain {{ rust_toolchain_version }}
       args:
         creates: /home/ubuntu/.cargo/bin/rustc
-      become: false
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
 
     - name: Add Cargo to login shell PATH via /etc/profile.d
       ansible.builtin.copy:
@@ -604,11 +802,13 @@
         state: present
 
     - name: Install pyenv for ubuntu user
-      ansible.builtin.shell: |
-        curl -fsSL https://pyenv.run | bash
-      args:
-        creates: /home/ubuntu/.pyenv/bin/pyenv
-      become: false
+      ansible.builtin.git:
+        repo: https://github.com/pyenv/pyenv.git
+        dest: /home/ubuntu/.pyenv
+        version: "{{ pyenv_ref }}"
+        update: false
+      become: true
+      become_user: ubuntu
 
     - name: Add pyenv to login shell PATH via /etc/profile.d
       ansible.builtin.copy:
@@ -624,14 +824,18 @@
           fi
 
     - name: Add GitHub CLI apt repository
-      ansible.builtin.shell: |
-        curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-          | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-          | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-        apt-get update -qq
-      args:
-        creates: /etc/apt/sources.list.d/github-cli.list
+      ansible.builtin.get_url:
+        url: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+        dest: /usr/share/keyrings/githubcli-archive-keyring.gpg
+        mode: "0644"
+
+    - name: Configure GitHub CLI apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/github-cli.list
+        content: >-
+          deb [arch={{ docker_arch.stdout }} signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg]
+          https://cli.github.com/packages stable main
+        mode: "0644"
 
     - name: Install GitHub CLI and python3
       ansible.builtin.apt:
@@ -639,6 +843,7 @@
           - gh
           - python3
         state: present
+        update_cache: true
 
     - name: Configure GitHub CLI editor for ubuntu
       ansible.builtin.command: /usr/bin/gh config set editor vim
@@ -649,22 +854,26 @@
       changed_when: false
 
     - name: Read Git editor for ubuntu
-      ansible.builtin.command: git config --global --get core.editor
+      community.general.git_config_info:
+        name: core.editor
+        scope: global
       become_user: ubuntu
       become: true
       environment:
         HOME: /home/ubuntu
       register: git_editor_current
-      changed_when: false
-      failed_when: git_editor_current.rc not in [0, 1]
 
     - name: Configure Git editor for ubuntu
-      ansible.builtin.command: git config --global core.editor vim
+      community.general.git_config:
+        name: core.editor
+        value: vim
+        scope: global
+        state: present
       become_user: ubuntu
       become: true
       environment:
         HOME: /home/ubuntu
-      when: git_editor_current.stdout | trim != 'vim'
+      when: git_editor_current.config_value | default('') != 'vim'
 
     - name: Add default editor to desktop sessions
       ansible.builtin.lineinfile:
@@ -685,14 +894,18 @@
         line: 'GIT_EDITOR=vim'
 
     - name: Verify Git editor configuration in AMI
-      ansible.builtin.command: git config --global --get core.editor
+      community.general.git_config_info:
+        name: core.editor
+        scope: global
       become_user: ubuntu
       become: true
       environment:
         HOME: /home/ubuntu
       register: git_editor
-      changed_when: false
-      failed_when: git_editor.stdout | trim != 'vim'
+
+    - name: Require Vim as the Git editor in AMI
+      ansible.builtin.assert:
+        that: git_editor.config_value | default('') == 'vim'
 
     - name: Read default editor environment in AMI
       ansible.builtin.slurp:
@@ -708,50 +921,66 @@
 
     - name: Write developer terminal workflow capability marker
       ansible.builtin.copy:
-        content: "ai-desktops managed developer terminal workflow\n"
-        dest: /opt/ai-desktops/developer-terminal-workflow
+        content: "desktopctl managed developer terminal workflow\n"
+        dest: /opt/desktopctl/developer-terminal-workflow
         owner: root
         group: root
         mode: "0644"
 
     - name: Add NodeSource Node.js 24 apt repository
-      ansible.builtin.shell: |
-        set -eo pipefail
-        curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
-      args:
-        executable: /bin/bash
+      ansible.builtin.get_url:
+        url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+        dest: /etc/apt/keyrings/nodesource.asc
+        checksum: sha256:b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d
+        mode: "0644"
+
+    - name: Configure NodeSource Node.js 24 apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/nodesource.list
+        content: >-
+          deb [signed-by=/etc/apt/keyrings/nodesource.asc]
+          https://deb.nodesource.com/node_24.x nodistro main
+        mode: "0644"
 
     - name: Install Node.js 24
       ansible.builtin.apt:
-        name: nodejs
-        state: latest
+        name: nodejs={{ nodejs_version }}
+        state: present
         update_cache: true
 
     - name: Create shared Playwright browser directory
       ansible.builtin.file:
-        path: /opt/ai-desktops/playwright-browsers
+        path: /opt/desktopctl/playwright-browsers
         state: directory
         owner: root
         group: root
         mode: "0755"
 
     - name: Install pinned Playwright package for AMI browser provisioning
-      ansible.builtin.command: npm install --prefix /opt/ai-desktops/playwright --no-save --package-lock=false --ignore-scripts playwright@{{ playwright_version }}
+      ansible.builtin.command: npm install --prefix /opt/desktopctl/playwright --no-save --package-lock=false --ignore-scripts playwright@{{ playwright_version }}
       args:
-        creates: /opt/ai-desktops/playwright/node_modules/.bin/playwright
+        creates: /opt/desktopctl/playwright/node_modules/.bin/playwright
       environment:
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
 
     - name: Install Playwright Chromium binaries and Linux dependencies
-      ansible.builtin.command: /opt/ai-desktops/playwright/node_modules/.bin/playwright install --with-deps chromium
+      ansible.builtin.command: /opt/desktopctl/playwright/node_modules/.bin/playwright install --with-deps chromium
+      args:
+        creates: /opt/desktopctl/playwright-browsers/.desktopctl-installed-{{ playwright_version }}
       environment:
-        PLAYWRIGHT_BROWSERS_PATH: /opt/ai-desktops/playwright-browsers
+        PLAYWRIGHT_BROWSERS_PATH: /opt/desktopctl/playwright-browsers
+
+    - name: Record installed Playwright Chromium version
+      ansible.builtin.copy:
+        dest: /opt/desktopctl/playwright-browsers/.desktopctl-installed-{{ playwright_version }}
+        content: "{{ playwright_version }}\n"
+        mode: "0644"
 
     - name: Add shared Playwright browser path to login environments
       ansible.builtin.lineinfile:
         path: /etc/environment
         regexp: '^PLAYWRIGHT_BROWSERS_PATH='
-        line: 'PLAYWRIGHT_BROWSERS_PATH="/opt/ai-desktops/playwright-browsers"'
+        line: 'PLAYWRIGHT_BROWSERS_PATH="/opt/desktopctl/playwright-browsers"'
 
     - name: Create systemd manager configuration directories
       ansible.builtin.file:
@@ -764,17 +993,17 @@
 
     - name: Provide shared Playwright browser path to systemd services
       ansible.builtin.copy:
-        dest: "/etc/systemd/{{ item }}.conf.d/ai-desktops-playwright.conf"
+        dest: "/etc/systemd/{{ item }}.conf.d/desktopctl-playwright.conf"
         content: |
           [Manager]
-          DefaultEnvironment=PLAYWRIGHT_BROWSERS_PATH=/opt/ai-desktops/playwright-browsers
+          DefaultEnvironment=PLAYWRIGHT_BROWSERS_PATH=/opt/desktopctl/playwright-browsers
         mode: "0644"
       loop:
         - system
         - user
 
     - name: Verify pinned Playwright version
-      ansible.builtin.command: node -p "require('/opt/ai-desktops/playwright/node_modules/playwright/package.json').version"
+      ansible.builtin.command: node -p "require('/opt/desktopctl/playwright/node_modules/playwright/package.json').version"
       register: playwright_installed_version
       changed_when: false
       failed_when: playwright_installed_version.stdout != playwright_version
@@ -796,12 +1025,13 @@
           - node
           - -e
           - >-
-            const fs = require('fs'); const { chromium } = require('/opt/ai-desktops/playwright/node_modules/playwright');
+            const fs = require('fs'); const { chromium } = require('/opt/desktopctl/playwright/node_modules/playwright');
             if (!fs.existsSync(chromium.executablePath())) throw new Error('Chromium executable missing');
             chromium.launch({headless: true, timeout: 90000}).then(browser => browser.close()).catch(error => { console.error(error); process.exit(1); });
+      become: true
       become_user: ubuntu
       environment:
-        PLAYWRIGHT_BROWSERS_PATH: /opt/ai-desktops/playwright-browsers
+        PLAYWRIGHT_BROWSERS_PATH: /opt/desktopctl/playwright-browsers
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         HOME: /home/ubuntu
       register: playwright_launch_result
@@ -858,7 +1088,7 @@
     - name: Download pinned Visual Studio Code stable package
       ansible.builtin.get_url:
         url: "https://packages.microsoft.com/repos/code/pool/main/c/code/code_{{ vscode_version }}_amd64.deb"
-        dest: /opt/ai-desktops/vscode.deb
+        dest: /opt/desktopctl/vscode.deb
         checksum: "sha256:{{ vscode_sha256 }}"
         owner: root
         group: root
@@ -866,11 +1096,11 @@
 
     - name: Install pinned Visual Studio Code stable package
       ansible.builtin.apt:
-        deb: /opt/ai-desktops/vscode.deb
+        deb: /opt/desktopctl/vscode.deb
 
     - name: Remove downloaded Visual Studio Code package
       ansible.builtin.file:
-        path: /opt/ai-desktops/vscode.deb
+        path: /opt/desktopctl/vscode.deb
         state: absent
 
     - name: Install desktop launcher validator
@@ -903,6 +1133,123 @@
       ansible.builtin.command: desktop-file-validate /usr/share/applications/com.microsoft.VSCode.desktop
       changed_when: false
 
+    - name: Add Google Chrome apt signing key
+      ansible.builtin.get_url:
+        url: https://dl.google.com/linux/linux_signing_key.pub
+        dest: /etc/apt/keyrings/google-chrome.asc
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Add Google Chrome apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/google-chrome.sources
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://dl.google.com/linux/chrome/deb/
+          Suites: stable
+          Components: main
+          Architectures: amd64
+          Signed-By: /etc/apt/keyrings/google-chrome.asc
+
+    - name: Keep Google Chrome from adding a duplicate apt source
+      ansible.builtin.copy:
+        dest: /etc/default/google-chrome
+        content: ""
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install Google Chrome and desktop icon handler
+      ansible.builtin.apt:
+        name:
+          - google-chrome-stable
+          - pcmanfm
+          - x11-utils
+          - wmctrl
+        state: present
+        update_cache: true
+
+    - name: Check Chrome and Terminal executables
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: true
+      loop:
+        - /usr/bin/google-chrome-stable
+        - /usr/bin/x-terminal-emulator
+      register: desktop_app_executables
+
+    - name: Require Chrome and Terminal executables
+      ansible.builtin.assert:
+        that: item.stat.isreg | default(false)
+      loop: "{{ desktop_app_executables.results }}"
+
+    - name: Create ubuntu desktop and autostart directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+      loop:
+        - /home/ubuntu/Desktop
+        - /home/ubuntu/.config/autostart
+
+    - name: Install Terminal and Chrome desktop icons
+      ansible.builtin.copy:
+        src: "files/{{ item }}.desktop"
+        dest: "/home/ubuntu/Desktop/{{ item }}.desktop"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0644"
+      loop:
+        - Terminal
+        - Chrome
+
+    - name: Require desktop shortcut targets
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/share/applications/io.elementary.terminal.desktop
+        - /usr/share/applications/google-chrome.desktop
+      register: desktop_shortcut_targets
+
+    - name: Verify desktop shortcut targets exist
+      ansible.builtin.assert:
+        that: item.stat.isreg | default(false)
+      loop: "{{ desktop_shortcut_targets.results }}"
+
+    - name: Install desktop icon and first-session autostart entries
+      ansible.builtin.copy:
+        src: "files/{{ item }}.desktop"
+        dest: "/home/ubuntu/.config/autostart/{{ item }}.desktop"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0644"
+      loop:
+        - desktopctl-icons
+        - desktopctl-first-session
+
+    - name: Install first-session app launcher
+      ansible.builtin.copy:
+        src: files/desktopctl-first-session
+        dest: /usr/local/bin/desktopctl-first-session
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Validate desktop and autostart launchers
+      ansible.builtin.command: "desktop-file-validate {{ item }}"
+      loop:
+        - /home/ubuntu/Desktop/Terminal.desktop
+        - /home/ubuntu/Desktop/Chrome.desktop
+        - /home/ubuntu/.config/autostart/desktopctl-icons.desktop
+        - /home/ubuntu/.config/autostart/desktopctl-first-session.desktop
+      changed_when: false
+
     - name: Verify Visual Studio Code CLI launches
       ansible.builtin.command: /usr/bin/code --version
       become: true
@@ -915,12 +1262,11 @@
         that: vscode_cli_version.stdout_lines[0] == (vscode_version | regex_replace('-.*$', ''))
 
     - name: Add bridgectl apt signing key
-      ansible.builtin.shell: |
-        curl -fsSL https://orchael.github.io/bridgectl/apt/bridgectl-archive-keyring.asc \
-          | gpg --dearmor -o /etc/apt/keyrings/bridgectl.gpg
-        chmod 0644 /etc/apt/keyrings/bridgectl.gpg
-      args:
-        creates: /etc/apt/keyrings/bridgectl.gpg
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
+      ansible.builtin.get_url:
+        url: https://orchael.github.io/bridgectl/apt/bridgectl-archive-keyring.asc
+        dest: /etc/apt/keyrings/bridgectl.asc
+        mode: "0644"
 
     - name: Get Debian package architecture
       ansible.builtin.command: dpkg --print-architecture
@@ -933,25 +1279,74 @@
       changed_when: false
 
     - name: Add bridgectl apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.copy:
         dest: /etc/apt/sources.list.d/bridgectl.list
         content: |
-          deb [arch={{ dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/bridgectl.gpg] https://orchael.github.io/bridgectl/apt {{ ubuntu_codename.stdout }} main
+          deb [arch={{ dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/bridgectl.asc] https://orchael.github.io/bridgectl/apt {{ ubuntu_codename.stdout }} main
         mode: "0644"
 
     - name: Install bridgectl from signed apt repository
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length == 0
       ansible.builtin.apt:
         name: "bridgectl={{ bridgectl_version | regex_replace('^v', '') }}"
         state: present
         update_cache: true
 
+    - name: Install the pinned execution bridgectl package
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Require reviewed Bridge package and digest
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256') is match('^[0-9a-f]{64}$')
+
+        - name: Copy the reviewed Debian package
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE') }}"
+            dest: /var/tmp/desktopctl-execution-bridgectl.deb
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Hash the copied Debian package
+          ansible.builtin.stat:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            checksum_algorithm: sha256
+          register: execution_bridge_package
+
+        - name: Verify the copied package digest before inspection or installation
+          ansible.builtin.assert:
+            that: execution_bridge_package.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_PACKAGE_SHA256')
+
+        - name: Read the pinned package identity
+          ansible.builtin.command:
+            argv: [dpkg-deb, --field, /var/tmp/desktopctl-execution-bridgectl.deb, Package, Version, Architecture]
+          register: execution_bridge_metadata
+          changed_when: false
+
+        - name: Require the exact reviewed amd64 package identity
+          ansible.builtin.assert:
+            that:
+              - "'Package: bridgectl' in execution_bridge_metadata.stdout_lines"
+              - "('Version: ' + bridgectl_version) in execution_bridge_metadata.stdout_lines"
+              - "'Architecture: amd64' in execution_bridge_metadata.stdout_lines"
+
+        - name: Install the execution package with its supporting files
+          ansible.builtin.apt:
+            deb: /var/tmp/desktopctl-execution-bridgectl.deb
+
+        - name: Remove the transferred execution package
+          ansible.builtin.file:
+            path: /var/tmp/desktopctl-execution-bridgectl.deb
+            state: absent
+
     - name: Add Tailscale apt signing key
-      ansible.builtin.shell: |
-        curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/{{ ubuntu_codename.stdout }}.noarmor.gpg \
-          -o /etc/apt/keyrings/tailscale-archive-keyring.gpg
-        chmod 0644 /etc/apt/keyrings/tailscale-archive-keyring.gpg
-      args:
-        creates: /etc/apt/keyrings/tailscale-archive-keyring.gpg
+      ansible.builtin.get_url:
+        url: https://pkgs.tailscale.com/stable/ubuntu/{{ ubuntu_codename.stdout }}.noarmor.gpg
+        dest: /etc/apt/keyrings/tailscale-archive-keyring.gpg
+        mode: "0644"
 
     - name: Add Tailscale apt repository
       ansible.builtin.copy:
@@ -1007,12 +1402,86 @@
         content: |
           export PATH="/opt/bridgectl/node_modules/.bin:$PATH"
 
+    - name: Install shared Pilot MCP setup
+      ansible.builtin.copy:
+        src: ../internal/provision/pilot_mcp_setup.py
+        dest: /usr/local/bin/desktopctl-pilot-mcp-setup
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install pinned Pilot MCP package for offline agent startup
+      ansible.builtin.command: npm install --prefix /opt/desktopctl/pilot --no-save --package-lock=false --ignore-scripts @everydaydevopsio/pilot@0.7.1
+      args:
+        creates: /opt/desktopctl/pilot/node_modules/.bin/pilot
+
+    - name: Verify pinned Pilot MCP package as ubuntu
+      ansible.builtin.command: /opt/desktopctl/pilot/node_modules/.bin/pilot --version
+      become: true
+      become_user: ubuntu
+      register: pilot_version_result
+      changed_when: false
+
+    - name: Require pinned Pilot MCP version
+      ansible.builtin.assert:
+        that: pilot_version_result.stdout == '0.7.1'
+
+    - name: Install pinned MCA Kubernetes MCP package for offline agent startup
+      ansible.builtin.command: npm install --prefix /opt/desktopctl/mca --no-save --package-lock=false kubernetes-mcp-server@0.0.67
+      args:
+        creates: /opt/desktopctl/mca/node_modules/.bin/kubernetes-mcp-server
+
+    - name: Verify pinned MCA Kubernetes MCP package as ubuntu
+      ansible.builtin.command: /opt/desktopctl/mca/node_modules/.bin/kubernetes-mcp-server --version
+      become: true
+      become_user: ubuntu
+      register: mca_mcp_version_result
+      changed_when: false
+
+    - name: Require pinned MCA Kubernetes MCP version
+      ansible.builtin.assert:
+        that: mca_mcp_version_result.stdout is match('^v0[.]0[.]67$')
+
+    - name: Set up Ballast user SDLC guidance, skill, and MCP for ubuntu
+      ansible.builtin.command: /usr/local/bin/ballast setup --target claude,codex
+      become: true
+      become_user: ubuntu
+      changed_when: true
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.codex
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Verify Ballast user setup for ubuntu
+      ansible.builtin.command: /usr/local/bin/ballast setup --status --target claude,codex
+      register: ballast_setup_status
+      changed_when: false
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.codex
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Require Ballast user SDLC guidance, skill, and MCP
+      ansible.builtin.assert:
+        that:
+          - "ballast_setup_status.stdout is search('claude: SDLC rules configured')"
+          - "ballast_setup_status.stdout is search('claude: management skill installed')"
+          - "ballast_setup_status.stdout is search('claude: MCP configured')"
+          - "ballast_setup_status.stdout is search('codex: SDLC rules configured')"
+          - "ballast_setup_status.stdout is search('codex: management skill installed')"
+          - "ballast_setup_status.stdout is search('codex: MCP configured')"
+
+    - name: Read installed systemd services before masking old bridge
+      ansible.builtin.service_facts:
+
     - name: Stop and disable old ai-agent-bridge system service before masking
       ansible.builtin.systemd:
         name: ai-agent-bridge
         state: stopped
         enabled: false
-      ignore_errors: true
+      when: "'ai-agent-bridge.service' in ansible_facts.services"
 
     - name: Mask old ai-agent-bridge system service (replaced by bridgectl user service)
       ansible.builtin.systemd:
@@ -1031,16 +1500,61 @@
     - name: Install shared Codex home config updater
       ansible.builtin.copy:
         src: ../internal/provision/codex_home_config.py
-        dest: /usr/local/bin/ai-desktops-codex-home-config
+        dest: /usr/local/bin/desktopctl-codex-home-config
         owner: root
         group: root
         mode: "0755"
 
     - name: Configure bridgectl Codex home update setting
-      ansible.builtin.command: python3 /usr/local/bin/ai-desktops-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml
+      ansible.builtin.command: python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml
+      become: true
       become_user: ubuntu
       register: codex_home_config_result
       changed_when: "'updated' in codex_home_config_result.stdout"
+
+    - name: Set up Ballast in bridgectl Codex home
+      ansible.builtin.command: /usr/local/bin/ballast setup --target codex
+      become: true
+      become_user: ubuntu
+      changed_when: true
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Verify Ballast setup in bridgectl Codex home
+      ansible.builtin.command: /usr/local/bin/ballast setup --status --target codex
+      register: ballast_bridge_codex_status
+      changed_when: false
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+
+    - name: Require Ballast in bridgectl Codex home
+      ansible.builtin.assert:
+        that:
+          - "ballast_bridge_codex_status.stdout is search('codex: SDLC rules configured')"
+          - "ballast_bridge_codex_status.stdout is search('codex: management skill installed')"
+          - "ballast_bridge_codex_status.stdout is search('codex: MCP configured')"
+
+    - name: Configure Pilot MCP for Claude and both Codex homes
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu
+      become: true
+      become_user: ubuntu
+      environment:
+        HOME: /home/ubuntu
+        PATH: /opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+      register: pilot_mcp_setup_result
+      changed_when: "'updated' in pilot_mcp_setup_result.stdout"
+
+    - name: Require Pilot MCP and tool approvals
+      ansible.builtin.command: /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status
+      become: true
+      become_user: ubuntu
+      changed_when: false
 
     - name: Install bridgectl config with claude and codex providers
       ansible.builtin.copy:
@@ -1072,6 +1586,9 @@
 
           allowed_paths:
             - "/workspace"
+
+          persistence:
+            db_path: /home/ubuntu/.config/bridgectl/sessions.db
 
           runtime:
             provider_root: "/opt/bridgectl"
@@ -1153,7 +1670,7 @@
         import re, sys
 
         nginx_site = "/etc/nginx/sites-available/novnc"
-        marker = "# ai-desktops port reconfiguration"
+        marker = "# desktopctl port reconfiguration"
 
         with open(nginx_site) as fh:
             content = fh.read()
@@ -1205,7 +1722,7 @@
         # Validate the edits actually took effect before writing the marker.
         # If the upstream nginx config changed format and neither edit matched,
         # we must fail loudly rather than silently mark the step as done and
-        # let ai-desktops-setup-tls skip runtime reconfiguration.
+        # let desktopctl-setup-tls skip runtime reconfiguration.
         if re.search(r'\blisten\s+(\[::\]:)?443\b', content):
             print("ERROR: port 443 still present in listen directives after edits; "
                   "upstream nginx config may have changed — aborting", file=sys.stderr)
@@ -1215,7 +1732,7 @@
                   "upstream nginx config may have changed — aborting", file=sys.stderr)
             sys.exit(1)
 
-        # Inject the port-reconfiguration marker so ai-desktops-setup-tls step 1
+        # Inject the port-reconfiguration marker so desktopctl-setup-tls step 1
         # detects the change as already applied and skips it.
         content = "# " + marker + "\n" + content
 
@@ -1229,33 +1746,33 @@
       register: nginx_preconfigure_result
       changed_when: '"already applied" not in nginx_preconfigure_result.stdout'
 
-    - name: Install ai-desktops-setup-tls wrapper script
+    - name: Install desktopctl-setup-tls wrapper script
       ansible.builtin.copy:
-        src: files/ai-desktops-setup-tls
-        dest: /usr/local/bin/ai-desktops-setup-tls
+        src: files/desktopctl-setup-tls
+        dest: /usr/local/bin/desktopctl-setup-tls
         owner: root
         group: root
         mode: "0755"
 
-    - name: Install ai-desktops-doctor script
+    - name: Install desktopctl-doctor script
       ansible.builtin.copy:
-        src: files/ai-desktops-doctor
-        dest: /usr/local/bin/ai-desktops-doctor
+        src: files/desktopctl-doctor
+        dest: /usr/local/bin/desktopctl-doctor
         owner: root
         group: root
         mode: "0755"
 
     - name: Install bridgectl-detect-display script
       ansible.builtin.copy:
-        src: files/bridgectl-detect-display
+        src: ../internal/provision/pilot_display_detect.sh
         dest: /usr/local/bin/bridgectl-detect-display
         owner: root
         group: root
         mode: "0755"
 
-    - name: Create /opt/ai-desktops/web directory
+    - name: Create /opt/desktopctl/web directory
       ansible.builtin.file:
-        path: /opt/ai-desktops/web
+        path: /opt/desktopctl/web
         state: directory
         owner: ubuntu
         group: ubuntu
@@ -1264,40 +1781,93 @@
     - name: Write novnc-desktop version file
       ansible.builtin.copy:
         content: "{{ novnc_desktop_version }}"
-        dest: /opt/ai-desktops/novnc-desktop-version
+        dest: /opt/desktopctl/novnc-desktop-version
         owner: root
         group: root
         mode: "0644"
 
-    - name: Configure npm for GitHub Packages
-      ansible.builtin.copy:
-        content: |
-          @orchael:registry=https://npm.pkg.github.com
-          //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
-        dest: /root/.npmrc
-        owner: root
-        group: root
-        mode: "0600"
-      no_log: true
+    - name: Install the desktop web application from GitHub Packages
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length == 0
+      block:
+        - name: Configure npm for GitHub Packages
+          ansible.builtin.copy:
+            content: |
+              @orchael:registry=https://npm.pkg.github.com
+              //npm.pkg.github.com/:_authToken={{ lookup('env', 'DESKTOP_WEB_NPM_TOKEN') }}
+            dest: /root/.npmrc
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
 
-    - name: Install @orchael/desktopctl from GitHub Packages
-      ansible.builtin.shell: |
-        npm install --prefix /opt/ai-desktops/web @orchael/desktopctl@{{ desktop_web_version }}
-      args:
-        creates: /opt/ai-desktops/web/node_modules/@orchael/desktopctl/server-dist/index.js
+        - name: Install @orchael/desktopctl from GitHub Packages
+          ansible.builtin.shell: |
+            npm install --prefix /opt/desktopctl/web @orchael/desktopctl@{{ desktop_web_version }}
+          args:
+            creates: /opt/desktopctl/web/node_modules/@orchael/desktopctl/server-dist/index.js
 
-    - name: Set ownership of /opt/ai-desktops/web
-      ansible.builtin.file:
-        path: /opt/ai-desktops/web
-        state: directory
-        owner: ubuntu
-        group: ubuntu
-        recurse: true
+        - name: Set ownership of /opt/desktopctl/web
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            state: directory
+            owner: ubuntu
+            group: ubuntu
+            recurse: true
 
-    - name: Remove npm auth token
-      ansible.builtin.file:
-        path: /root/.npmrc
-        state: absent
+        - name: Remove npm auth token
+          ansible.builtin.file:
+            path: /root/.npmrc
+            state: absent
+
+    - name: Install the reviewed private candidate web application
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE') | length > 0
+      block:
+        - name: Require the private execution candidate tooling
+          ansible.builtin.assert:
+            that:
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+              - lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_REVISION') is match('^[0-9a-f]{40}$')
+
+        - name: Protect the candidate web directory
+          ansible.builtin.file:
+            path: /opt/desktopctl/web
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Create private temporary directory for web inputs
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: desktopctl-web
+          register: candidate_web_inputs
+
+        - name: Copy and install reviewed inputs
+          block:
+            - name: Copy the local package and lockfile
+              ansible.builtin.copy:
+                src: "{{ lookup('ansible.builtin.env', item.env) }}"
+                dest: "{{ candidate_web_inputs.path }}/{{ item.name }}"
+                mode: "0600"
+              loop:
+                - { env: DESKTOPCTL_EXECUTION_WEB_PACKAGE, name: package.tgz }
+                - { env: DESKTOPCTL_EXECUTION_WEB_LOCKFILE, name: pnpm-lock.yaml }
+
+            - name: Verify and install locked desktop web production inputs
+              ansible.builtin.script: >-
+                files/install-execution-web.sh
+                {{ (candidate_web_inputs.path + '/package.tgz') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_PACKAGE_SHA256') | quote }}
+                {{ (candidate_web_inputs.path + '/pnpm-lock.yaml') | quote }}
+                {{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_WEB_LOCKFILE_SHA256') | quote }}
+                /opt/desktopctl/web/node_modules/@orchael/desktopctl
+                {{ desktop_web_version | quote }}
+              args:
+                executable: /bin/bash
+          always:
+            - name: Remove temporary desktop web inputs
+              ansible.builtin.file:
+                path: "{{ candidate_web_inputs.path }}"
+                state: absent
 
     - name: Install Amazon CloudWatch agent
       ansible.builtin.shell: |
@@ -1312,17 +1882,17 @@
         executable: /bin/bash
         creates: /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent
 
-    - name: Install ai-desktops-web systemd service
+    - name: Install desktopctl-web systemd service
       ansible.builtin.copy:
-        src: files/ai-desktops-web.service
-        dest: /etc/systemd/system/ai-desktops-web.service
+        src: files/desktopctl-web.service
+        dest: /etc/systemd/system/desktopctl-web.service
         owner: root
         group: root
         mode: "0644"
 
-    - name: Enable ai-desktops-web service
+    - name: Enable desktopctl-web service
       ansible.builtin.systemd:
-        name: ai-desktops-web
+        name: desktopctl-web
         enabled: true
         daemon_reload: true
 
@@ -1532,8 +2102,11 @@
       when: not claude_bin.stat.exists
 
     - name: Verify nvm is installed
-      ansible.builtin.shell: |
-        bash -c 'source /home/ubuntu/.nvm/nvm.sh && nvm --version'
+      ansible.builtin.command:
+        argv:
+          - bash
+          - -ic
+          - command -v nvm && nvm --version
       register: nvm_ver_out
       changed_when: false
       become: false
@@ -1563,17 +2136,37 @@
         msg: "pyenv version: {{ pyenv_ver_out.stdout }}"
 
     - name: Verify ballast is installed
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/ballast --version
+      ansible.builtin.command: /usr/local/bin/ballast --version
       register: ballast_ver_out
       changed_when: false
       become: false
 
-    - name: Show ballast version
-      ansible.builtin.debug:
-        msg: "Ballast version: {{ ballast_ver_out.stdout }}"
+    - name: Require pinned Ballast version
+      ansible.builtin.assert:
+        that: ballast_ver_out.stdout == (ballast_version | regex_replace('^v', ''))
+        fail_msg: "Ballast version does not match the pinned release"
+
+    - name: Verify pinned Bilge executables
+      ansible.builtin.command: "/usr/local/bin/{{ item }} --version"
+      loop:
+        - bilge
+        - bilge-linux
+        - dev-cache
+        - git-cleaner
+      register: bilge_ver_out
+      changed_when: false
+      become: false
+
+    - name: Require the pinned Bilge version
+      ansible.builtin.assert:
+        that: item.stdout is match('^version ' ~ (bilge_version | regex_replace('^v', '')) ~ ',')
+        fail_msg: "Bilge version mismatch for {{ item.item }}: {{ item.stdout }}"
+      loop: "{{ bilge_ver_out.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Verify Helm is installed
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/helm version --short
+      ansible.builtin.command: /usr/local/bin/helm version --short
       register: helm_ver_out
       changed_when: false
       become: false
@@ -1634,7 +2227,7 @@
 
     - name: Write AMI version marker
       ansible.builtin.copy:
-        dest: /opt/ai-desktops/ami-version
+        dest: /opt/desktopctl/ami-version
         owner: root
         group: root
         mode: "0644"
@@ -1646,8 +2239,62 @@
           helm_version={{ helm_version }}
           terraform_version={{ terraform_version }}
           playwright_version={{ playwright_version }}
-          playwright_browsers_path=/opt/ai-desktops/playwright-browsers
+          playwright_browsers_path=/opt/desktopctl/playwright-browsers
           desktop_web_version={{ desktop_web_version }}
           novnc_desktop_version={{ novnc_desktop_version }}
           packages_pre_installed=true
           build_date={{ ansible_date_time.iso8601 }}
+
+    - name: Install and verify the private execution candidate toolchain
+      when: lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') | length > 0
+      block:
+        - name: Install the reviewed execution candidate CLI
+          ansible.builtin.copy:
+            src: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY') }}"
+            dest: /usr/local/bin/desktopctl
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Hash the installed candidate CLI
+          ansible.builtin.stat:
+            path: /usr/local/bin/desktopctl
+            checksum_algorithm: sha256
+          register: execution_cli_artifact
+
+        - name: Verify the pinned candidate CLI digest
+          ansible.builtin.assert:
+            that:
+              - execution_cli_artifact.stat.checksum == lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256')
+
+        - name: Locate the execution isolation probe tools
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: true
+          loop:
+            - /usr/bin/sudo
+            - /usr/bin/curl
+            - /usr/sbin/runuser
+            - /usr/sbin/iptables
+            - /usr/sbin/ip6tables
+          register: execution_isolation_tools
+
+        - name: Require executable isolation probe tools
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+              - item.stat.executable
+          loop: "{{ execution_isolation_tools.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Verify installed execution host identities and capability
+          ansible.builtin.script: files/verify-execution-toolchain.py
+          args:
+            executable: /usr/bin/python3
+          environment:
+            EXECUTION_DESKTOPCTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_SHA256') }}"
+            EXECUTION_DESKTOPCTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BINARY_REVISION') }}"
+            EXECUTION_BRIDGECTL_SHA256: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_BINARY_SHA256') }}"
+            EXECUTION_BRIDGECTL_REVISION: "{{ lookup('ansible.builtin.env', 'DESKTOPCTL_EXECUTION_BRIDGE_REVISION') }}"
+          changed_when: false

@@ -25,6 +25,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify Homebrew tap access
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "HOMEBREW_TAP_GITHUB_TOKEN is required before tagging a release" >&2
+            exit 1
+          fi
+          if [ "$(gh api repos/orchael/homebrew-desktopctl --jq '.permissions.push')" != "true" ]; then
+            echo "HOMEBREW_TAP_GITHUB_TOKEN needs write access to orchael/homebrew-desktopctl" >&2
+            exit 1
+          fi
+          if ! gh api repos/orchael/homebrew-desktopctl/git/ref/heads/main >/dev/null; then
+            echo "The Homebrew tap's main branch is missing" >&2
+            exit 1
+          fi
+
       - name: Get previous tag
         id: prev_tag
         uses: WyriHaximus/github-action-get-previous-tag@v2
@@ -51,12 +68,13 @@ jobs:
           sed -i 's/var Version = "[^"]*"/var Version = "${{ steps.semver.outputs.version }}"/' internal/version/version.go
           sed -i 's/var DesktopWebVersion = "[^"]*"/var DesktopWebVersion = "${{ steps.semver.outputs.version }}"/' internal/version/version.go
           cd apps/desktop-web && npm version ${{ steps.semver.outputs.version }} --no-git-tag-version
+          cd ../control-plane-web && npm version ${{ steps.semver.outputs.version }} --no-git-tag-version
 
       - name: Commit and tag
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add internal/version/version.go apps/desktop-web/package.json
+          git add internal/version/version.go apps/desktop-web/package.json apps/control-plane-web/package.json
           git commit -m "chore(release): bump version to ${{ steps.semver.outputs.version }} [skip ci]" || echo "Nothing to commit"
           git tag "v${{ steps.semver.outputs.version }}"
           git push origin HEAD --tags

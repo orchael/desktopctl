@@ -1,13 +1,13 @@
 # desktopctl worker contract (initial version)
 
-`orchael/desktops` invokes the versioned `ai-desktops` CLI from a background worker. This is the cross-language boundary: the worker does not implement AWS resources or Pulumi. The CLI still works independently for an operator. Desktops owns account records and durable job reconciliation.
+`orchael/desktops` invokes the versioned `desktopctl` CLI from a background worker. This is the cross-language boundary: the worker does not implement AWS resources or Pulumi. The CLI still works independently for an operator. Desktops owns account records and durable job reconciliation. The worker image must build `./cmd/desktopctl` and set `DESKTOPCTL_BIN` to the resulting executable.
 
 ## Credentials and account identity
 
 The worker first assumes the customer's role with AWS STS, checks that the returned account ID matches the selected connection, and starts a child process with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` in its environment. These are temporary session credentials. The worker must provide a minimal environment with no `AWS_PROFILE` and a desktopctl config whose `aws.profile` is empty. Both the AWS SDK and the Pulumi subprocess then consume the same temporary credentials. Do not place credentials in arguments, Pulumi config, stdout, run records, or a persisted config file. Refresh/reassume before expiry; a single session must last longer than the bounded operation or the worker must resume safely.
 
 ```sh
-ai-desktops --config /run/desktopctl/config.yaml --region ca-central-1 aws validate --account-id 123456789012 --json
+desktopctl --config /run/desktopctl/config.yaml --region ca-central-1 aws validate --account-id 123456789012 --json
 ```
 
 `aws validate` uses STS `GetCallerIdentity` and returns `account_id`, `arn`, and `region`. The ARN identifies the temporary role session, not a stored customer key.
@@ -17,15 +17,15 @@ ai-desktops --config /run/desktopctl/config.yaml --region ca-central-1 aws valid
 The worker assigns a stable `d-` plus eight lowercase hexadecimal character desktop ID before queueing. It records the ID and uses it for every attempt. `create --desktop-id` rejects an existing fleet record; DynamoDB also conditionally rejects concurrent record creation. On a Pulumi failure, the CLI destroys the attempted stack. If stack or prelaunched-instance cleanup fails, the fleet record stays failed so an automated retry cannot allocate another instance without operator reconciliation. On successful cleanup, the record is removed and the same ID may be retried. Desktops must lock one operation per desktop and inspect the stack and live instance before retrying after an interrupted process.
 
 ```sh
-ai-desktops --config /run/desktopctl/config.yaml --region ca-central-1 \
+desktopctl --config /run/desktopctl/config.yaml --region ca-central-1 \
   create --desktop-id d-0123abcd --name test-desktop \
   --github-owner example --desktop-profile example/developer-profile \
   --instance-type t3.large --json
 
-ai-desktops --config /run/desktopctl/config.yaml status d-0123abcd --json
-ai-desktops --config /run/desktopctl/config.yaml stop d-0123abcd
-ai-desktops --config /run/desktopctl/config.yaml start d-0123abcd
-ai-desktops --config /run/desktopctl/config.yaml destroy d-0123abcd --force
+desktopctl --config /run/desktopctl/config.yaml status d-0123abcd --json
+desktopctl --config /run/desktopctl/config.yaml stop d-0123abcd
+desktopctl --config /run/desktopctl/config.yaml start d-0123abcd
+desktopctl --config /run/desktopctl/config.yaml destroy d-0123abcd --force
 ```
 
 `--profile` remains the AWS shared-profile flag for CLI compatibility. `--desktop-profile` is a repository reference; there is no built-in `developer` alias yet. `--instance-type` uses desktopctl's existing EC2 size model. `destroy` aliases `terminate`. The worker should consume `--json` output where available and persist an allowlisted diagnostic summary, not raw process logs that may contain operator-controlled values.
@@ -43,3 +43,126 @@ For customer accounts without a desktop DNS zone, set `saas_mode: true` and `saa
 With no GitHub secret, SaaS create checks each requested repository and selected desktop profile anonymously over HTTPS before provisioning, then clones them over HTTPS at boot. Private sources require `create --github-secret <customer-secret-path>`. This explicit secret must be readable in the customer account and contain the existing `github_token` and `ssh_private_key` JSON fields; desktopctl uses the SSH clone path for that mode. It never falls back to the operator's configured GitHub secret in SaaS mode.
 
 The Desktops worker calls `bootstrap`, `init-foundation --saas`, then `create` with a stable ID. These commands are idempotent at the foundation and backend layers. The worker uses a per-organization state bucket and fleet table in the customer's account. Temporary credentials remain in the child-process environment. A customer role must permit the exact bootstrap, foundation, lifecycle, and SSM readiness APIs used by this path; the SaaS role template in Desktops owns that policy.
+
+## Direct public SaaS noVNC
+
+The SaaS foundation stays closed by default. Set `desktop.public_novnc: true` and `desktop.public_hostname` to the centrally managed DNS name to enable direct browser access. Pulumi allows inbound TCP 80 for HTTP-01 and TCP 8443 for authenticated browser and WebSocket traffic. nginx serves only challenge files on port 80 and keeps the webroot available for renewals. A successful renewal reloads nginx.
+
+Existing callers publish the managed A record after EC2 launch and let cloud-init wait for DNS and obtain the certificate automatically. The Desktops worker explicitly opts into `desktop.public_novnc_http01_handoff: true` and calls `create --defer-readiness`. This mode prepares the listener during cloud-init and requires the following sequence before reporting READY:
+
+1. Record the intended instance ID and public IPv4 and publish the managed A record.
+2. On that exact instance, run `/usr/local/bin/desktopctl-setup-public-tls probe HOST PROBE BODY` once the preparation marker `/var/lib/desktopctl-public-novnc` exists. Use independent random 64-character lowercase hex strings for `PROBE` and `BODY`.
+3. Confirm that public DNS resolves to the instance and GET `/.well-known/acme-challenge/desktopctl-PROBE` from outside the guest on port 80. Require status 200 and the exact body, with normal DNS and no redirect or destination override.
+4. Recheck the instance and IP, then run `/usr/local/bin/desktopctl-setup-public-tls issue HOST PROBE production` on that instance. Always invoke `cleanup HOST PROBE`, including after a failure. The guest also expires the probe.
+5. Verify HTTPS on the public hostname and port 8443 with certificate and hostname validation, then finish readiness checks.
+
+Roll out the corresponding Desktops worker and its TCP 80 and 8443 egress rules together. Use baked image packages without forcing `--bootstrap-packages`. Handoff-enabled desktops cannot be parked or unparked through the CLI because restore has no worker to complete issuance.
+
+## Crew execution workspace host command
+
+The Linux desktopctl binary exposes an internal
+`execution-workspace <prepare|status|cleanup>` command for invocation by the
+authenticated host transport account. It accepts one bounded JSON object on
+stdin and replies with JSON containing `protocolVersion: 1`. Every operation requires a Console `leaseId` and
+positive `generation`; prepare additionally requires a GitHub
+`repository` in owner/name form and a full lowercase `baseRevision` commit
+SHA. It checks out the exact revision detached, using public HTTPS and no
+credentials. Ready means the checkout succeeded and its HEAD matched at
+preparation. It returns a stable `workspaceRef` and the bound revision.
+
+A protected local state file and a host lock retain the highest generation and
+reject stale or conflicting requests. Cleanup removes only the checkout named
+for its fence and persists a tombstone before reuse. In particular, a cleanup
+received before a delayed prepare prevents that prepare from creating a new
+checkout. The host command leaves enrollment, daemon state, and existing
+workspace mounts alone.
+
+Console already has authenticated SSM invocation for bootstrap and access. The Console execution worker expects a released binary at
+`/usr/local/bin/desktopctl` on the target desktop. The desktop image needs to
+carry that binary before execution dispatch can be enabled. There is no supported private-repository credential path for this
+command. Before reuse, the runtime must stop the previous execution and verify
+process termination; directory cleanup alone cannot terminate a session or
+isolate two processes running as the same host user. No existing SSM policy,
+desktop bootstrap, or daemon configuration is changed by this command.
+
+### Execution host startup
+
+The bound execution CREATE plan includes the reviewed Debian `bridgeVersion`.
+The launcher checks it against the private AMI's `BridgeVersion` tag and
+renders the same exact version into cloud-init. A candidate with a different
+package version is rejected before provisioning.
+
+The `execution-v1` profile renders `desktopctl execution-host` and
+`desktopctl execution-bridge-work <lease-id>` units. The host command requires
+a root-owned `0600` configuration with the GitHub, agents, and Bridge references
+under the same Dev owner and region. The work command requires the
+`desktop-execution` UID and GID and kernel `NoNewPrivileges`.
+
+The host obtains its Desktops HTTPS origin, exact instance ID and bearer
+from root-owned `0600` `/etc/desktopctl/execution-authority.json`.
+Provision that file only through the independently verified image authority.
+The verifier must bind the bearer digest to the active lease generation and
+instance isolation proof. It must keep the bearer out of cloud-init, SSM
+parameters, and the run environment.
+
+The broker calls `executionGitHostBegin` before the operation and
+`executionGitHostFinish` after it returns successfully through the existing
+worker callback endpoint. Both calls bind the exact published command digest
+and a host attempt ID. A lost begin response does not authorize an effect.
+The reservation blocks cleanup until host completion and exact terminal SSM
+evidence agree. The execution profile remains preview-only until authority
+installation and the Bridge work transport are verified.
+
+The same boundary needs a Bridge provider transport that can consume the
+existing `agents` secret from the protected side. The adapter selects supported
+provider fields only. The work process must receive neither the secret document
+nor GitHub, Bridge enrollment, or cloud credentials.
+
+## Isolated Codex inference
+
+The desktopctl host relay accepts HTTP `POST /v1/responses` on a dedicated
+Unix listener supplied by the privileged launcher. It authenticates Linux
+`SO_PEERCRED` against the dedicated `desktop-execution` UID. The launcher
+supplies the approved model, workspace UUID and prepared lease generation.
+Bridge must hold an authoritative provider fence for each call and cancel the
+call context on lease loss. The relay confirms the persisted checkout matches
+the exact repository and base revision before retrieving the account's
+default `agents` secret. Only `OPENAI_API_KEY` is used, in the authorization
+header of a fixed HTTPS request. The agent receives no provider credentials.
+
+Codex app-server 0.166.0 supports a custom Responses provider over HTTP with
+`requires_openai_auth=false`, `supports_websockets=false`, no `env_key` and
+web search disabled. A completed turn with that configuration was verified
+against a disposable loopback Responses fixture in an empty Codex home.
+Bridge must supply a lease-private adapter from that HTTP endpoint to the
+authenticated Unix socket. An ordinary shared loopback listener does not
+authenticate the run identity. The production work entry point stays closed
+until Bridge supplies that adapter and the held fence.
+
+The bounded relay accepts text and local tool calls. It requires
+`store:false` and `stream:true`, buffers the bounded response until a
+successful completion, and rejects redirects, hosted tools and provider
+error bodies. The trusted preflight uses a constant prompt and requires
+completed text output. Provider capability alone does not establish runtime
+readiness. The protected launcher must also verify the app-server path,
+containment and termination contract.
+
+The privileged fresh-host launcher calls
+`RunFreshExecutionProvider(ctx, binding, fence, adapter, clientForRegion)`
+after the workspace checkout is prepared. `binding` carries the lease ID,
+generation, independent workspace UUID, repository, base revision, approved
+model and dedicated run UID. The fence holds this exact binding for the
+entire preflight, work session and cleanup. It must cancel its callback
+context on expiry, release or loss of authoritative state. The existing Git
+host authority is scoped to recorded Git operations.
+
+The protected regional client selects the existing default `agents` secret.
+The launcher receives only a fresh Unix socket path through the blocking
+`adapter(ctx, unixSocket)` callback, after completed inference preflight.
+The socket is owned by the run UID with mode `0600` inside a root-owned
+directory with mode `0711`. The adapter must stop its private HTTP listener
+and isolated work process on cancellation before returning. Desktopctl
+closes and drains the relay and removes its socket and directory before
+returning to the authority. This cleanup does not itself prove process-tree
+termination. The existing work command stays unavailable until Bridge
+provides both the adapter and shared authority.

@@ -1,4 +1,4 @@
-// Package pulumi provides helpers for managing ai-desktops Pulumi stacks.
+// Package pulumi provides helpers for managing desktopctl Pulumi stacks.
 // Stacks are driven by invoking the `pulumi` CLI as a subprocess rather than
 // using the Pulumi Automation SDK, avoiding the heavyweight SDK dependency.
 // The `pulumi` binary must be on PATH.
@@ -28,10 +28,10 @@ func (r *StackRef) FullName() string {
 }
 
 // FoundationStackRef returns the StackRef for the shared foundation stack.
-func FoundationStackRef(backendURL, env, workDir string) *StackRef {
+func FoundationStackRef(backendURL, env, region, workDir string) *StackRef {
 	return &StackRef{
 		Project:    "foundation",
-		StackName:  "foundation-" + env,
+		StackName:  "foundation-" + env + "-" + region,
 		BackendURL: backendURL,
 		WorkDir:    workDir,
 	}
@@ -56,6 +56,7 @@ type StackConfig map[string]string
 func FoundationConfig(region, zone, fleetTable, operatorCIDR, environment, vpcID, backendBucket string) StackConfig {
 	cfg := StackConfig{
 		"aws:region":          region,
+		"region":              region,
 		"zone":                zone,
 		"fleetTable":          fleetTable,
 		"operatorCIDR":        operatorCIDR,
@@ -182,10 +183,62 @@ type Runner struct {
 	PassPhrase string
 	// AWSProfile is the AWS CLI profile to pass to Pulumi via AWS_PROFILE.
 	AWSProfile string
+	// AWSRegion selects the S3 backend endpoint as well as the provider region.
+	AWSRegion string
 }
 
 // NewRunner returns a Runner with default settings.
 func NewRunner() *Runner { return &Runner{} }
+
+// StackExists checks the selected backend without creating a stack. It is used
+// before fresh foundation initialization to avoid adopting partial old state.
+func (r *Runner) StackExists(ctx context.Context, ref *StackRef) (bool, error) {
+	out, err := r.runCapture(ctx, ref.WorkDir, r.env(ref.BackendURL), "stack", "select", ref.StackName)
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(out, "no stack named") || strings.Contains(out, "does not exist") {
+		return false, nil
+	}
+	return false, fmt.Errorf("check stack %s: %s: %w", ref.FullName(), tailOutput(out, 1000), err)
+}
+
+// StackHasResource reports whether an existing stack still manages a resource
+// with the given logical name. A destroyed stack can remain in the backend.
+func (r *Runner) StackHasResource(ctx context.Context, ref *StackRef, logicalName string) (bool, error) {
+	out, err := r.runCapture(ctx, ref.WorkDir, r.env(ref.BackendURL), "stack", "export", "--stack", ref.StackName)
+	if err != nil {
+		return false, fmt.Errorf("export stack %s: %w", ref.FullName(), err)
+	}
+	var snapshot struct {
+		Deployment *struct {
+			Resources []struct {
+				URN string `json:"urn"`
+			} `json:"resources"`
+		} `json:"deployment"`
+	}
+	if err := json.Unmarshal([]byte(out), &snapshot); err != nil {
+		return false, fmt.Errorf("decode stack %s: %w", ref.FullName(), err)
+	}
+	if snapshot.Deployment == nil || snapshot.Deployment.Resources == nil {
+		return false, fmt.Errorf("stack %s export has no deployment resources", ref.FullName())
+	}
+	for _, resource := range snapshot.Deployment.Resources {
+		if strings.HasSuffix(resource.URN, "::"+logicalName) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RemoveEmptyStack removes preview-only state. Pulumi refuses removal when the
+// stack owns resources, so this cannot destroy an applied foundation.
+func (r *Runner) RemoveEmptyStack(ctx context.Context, ref *StackRef) error {
+	if err := r.run(ctx, ref.WorkDir, r.env(ref.BackendURL), nil, "stack", "rm", ref.StackName, "--yes", "--non-interactive"); err != nil {
+		return fmt.Errorf("remove preview stack %s: %w", ref.FullName(), err)
+	}
+	return nil
+}
 
 // Refresh syncs Pulumi state with the actual cloud provider state for the stack.
 // Use this when AWS resources have been modified outside of Pulumi.
@@ -194,7 +247,7 @@ func (r *Runner) Refresh(ctx context.Context, ref *StackRef, progress io.Writer)
 	if err := r.run(ctx, ref.WorkDir, env, progress, "stack", "select", "--create", ref.StackName); err != nil {
 		return fmt.Errorf("stack select: %w", err)
 	}
-	if err := r.run(ctx, ref.WorkDir, env, progress, "refresh", "--yes", "--non-interactive", "--color", "never"); err != nil {
+	if err := r.run(ctx, ref.WorkDir, env, progress, "refresh", "--stack", ref.StackName, "--yes", "--non-interactive", "--color", "never"); err != nil {
 		return fmt.Errorf("pulumi refresh: %w", err)
 	}
 	return nil
@@ -210,11 +263,11 @@ func (r *Runner) RefreshAndUp(ctx context.Context, ref *StackRef, progress io.Wr
 		return nil, err
 	}
 	env := r.env(ref.BackendURL)
-	out, err := r.runCaptureTee(ctx, ref.WorkDir, env, progress, "up", "--yes", "--non-interactive", "--color", "never")
+	out, err := r.runCaptureTee(ctx, ref.WorkDir, env, progress, "up", "--stack", ref.StackName, "--yes", "--non-interactive", "--color", "never")
 	if err != nil {
 		return nil, fmt.Errorf("pulumi up: %s: %w", tailOutput(out, 4000), err)
 	}
-	return r.outputs(ctx, ref.WorkDir, env)
+	return r.outputs(ctx, ref.WorkDir, env, ref.StackName)
 }
 
 // SetConfig selects an existing stack and writes one plaintext config value.
@@ -223,10 +276,46 @@ func (r *Runner) SetConfig(ctx context.Context, ref *StackRef, key, value string
 	if err := r.run(ctx, ref.WorkDir, env, progress, "stack", "select", ref.StackName); err != nil {
 		return fmt.Errorf("stack select %s: %w", ref.StackName, err)
 	}
-	if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--plaintext", key, value); err != nil {
+	if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--stack", ref.StackName, "--plaintext", key, value); err != nil {
 		return fmt.Errorf("config set %s: %w", key, err)
 	}
 	return nil
+}
+
+// Config reads the latest successful deployment's plaintext configuration from
+// the backend. Local Pulumi.<stack>.yaml may be absent or stale.
+func (r *Runner) Config(ctx context.Context, ref *StackRef) (StackConfig, error) {
+	out, err := r.runCapture(ctx, ref.WorkDir, r.env(ref.BackendURL), "stack", "history", "--stack", ref.StackName, "--json", "--page-size", "1")
+	if err != nil {
+		return nil, fmt.Errorf("read stack deployment history %s: %w", ref.FullName(), err)
+	}
+	var history []struct {
+		Result string `json:"result"`
+		Config map[string]struct {
+			Value  string `json:"value"`
+			Secret bool   `json:"secret"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(out), &history); err != nil {
+		return nil, fmt.Errorf("decode stack deployment history %s: %w", ref.FullName(), err)
+	}
+	if len(history) != 1 || history[0].Result != "succeeded" {
+		return nil, fmt.Errorf("stack %s has no latest successful deployment", ref.FullName())
+	}
+	entries := history[0].Config
+	config := make(StackConfig, len(entries))
+	for key, entry := range entries {
+		if entry.Secret {
+			return nil, fmt.Errorf("stack %s config %s is secret and cannot be copied to a restore spec", ref.FullName(), key)
+		}
+		if strings.HasPrefix(key, "desktop:") {
+			key = strings.TrimPrefix(key, "desktop:")
+		} else if key != "aws:region" {
+			return nil, fmt.Errorf("stack %s contains unexpected config key %s", ref.FullName(), key)
+		}
+		config[key] = entry.Value
+	}
+	return config, nil
 }
 
 // Up selects (or creates) the stack, applies cfg, runs `pulumi up`, and
@@ -237,15 +326,15 @@ func (r *Runner) Up(ctx context.Context, ref *StackRef, cfg StackConfig, progres
 		return nil, fmt.Errorf("stack select: %w", err)
 	}
 	for k, v := range cfg {
-		if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--plaintext", k, v); err != nil {
+		if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--stack", ref.StackName, "--plaintext", k, v); err != nil {
 			return nil, fmt.Errorf("config set %s: %w", k, err)
 		}
 	}
-	out, err := r.runCaptureTee(ctx, ref.WorkDir, env, progress, "up", "--yes", "--non-interactive", "--color", "never")
+	out, err := r.runCaptureTee(ctx, ref.WorkDir, env, progress, "up", "--stack", ref.StackName, "--yes", "--non-interactive", "--color", "never")
 	if err != nil {
 		return nil, fmt.Errorf("pulumi up: %s: %w", tailOutput(out, 4000), err)
 	}
-	return r.outputs(ctx, ref.WorkDir, env)
+	return r.outputs(ctx, ref.WorkDir, env, ref.StackName)
 }
 
 // Preview selects (or creates) the stack, applies cfg, and runs `pulumi preview`.
@@ -255,21 +344,70 @@ func (r *Runner) Preview(ctx context.Context, ref *StackRef, cfg StackConfig, pr
 		return fmt.Errorf("stack select: %w", err)
 	}
 	for k, v := range cfg {
-		if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--plaintext", k, v); err != nil {
+		if err := r.run(ctx, ref.WorkDir, env, progress, "config", "set", "--stack", ref.StackName, "--plaintext", k, v); err != nil {
 			return fmt.Errorf("config set %s: %w", k, err)
 		}
 	}
-	return r.run(ctx, ref.WorkDir, env, progress, "preview", "--color", "never")
+	return r.run(ctx, ref.WorkDir, env, progress, "preview", "--stack", ref.StackName, "--color", "never")
 }
 
 // Outputs reads the current output map for an existing stack without running
 // pulumi up or destroy. Returns an error if the stack does not exist.
 func (r *Runner) Outputs(ctx context.Context, ref *StackRef) (map[string]string, error) {
 	env := r.env(ref.BackendURL)
-	if err := r.run(ctx, ref.WorkDir, env, nil, "stack", "select", ref.StackName); err != nil {
-		return nil, fmt.Errorf("stack select %s: %w", ref.StackName, err)
+	out, err := r.runCapture(ctx, ref.WorkDir, env, "stack", "select", ref.StackName)
+	if err != nil {
+		return nil, fmt.Errorf("stack select %s: %s: %w", ref.StackName, tailOutput(out, 1000), err)
 	}
-	return r.outputs(ctx, ref.WorkDir, env)
+	return r.outputs(ctx, ref.WorkDir, env, ref.StackName)
+}
+
+// FoundationOutputs reads the regional foundation, or a legacy environment-only
+// foundation if the regional stack does not exist and its scope matches.
+func (r *Runner) FoundationOutputs(ctx context.Context, ref *StackRef, environment, region string) (map[string]string, error) {
+	exists, err := r.StackExists(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return r.Outputs(ctx, ref)
+	}
+
+	legacy := *ref
+	legacy.StackName = "foundation-" + environment
+	exists, err = r.StackExists(ctx, &legacy)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("foundation stack %s does not exist (legacy stack %s also absent)", ref.StackName, legacy.StackName)
+	}
+	// Local Pulumi.<stack>.yaml files can be absent or stale. History records
+	// the configuration used by the last deployment in the selected backend.
+	out, err := r.runCapture(ctx, legacy.WorkDir, r.env(legacy.BackendURL), "stack", "history", "--stack", legacy.StackName, "--json", "--page-size", "1")
+	if err != nil {
+		return nil, fmt.Errorf("read legacy foundation %s deployment history: %w", legacy.StackName, err)
+	}
+	var history []struct {
+		Result string `json:"result"`
+		Config map[string]struct {
+			Value  string `json:"value"`
+			Secret bool   `json:"secret"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(out), &history); err != nil {
+		return nil, fmt.Errorf("decode legacy foundation %s deployment history: %w", legacy.StackName, err)
+	}
+	if len(history) == 0 || history[0].Result != "succeeded" {
+		return nil, fmt.Errorf("legacy foundation %s has no latest successful deployment to verify", legacy.StackName)
+	}
+	for key, want := range map[string]string{"aws:region": region, "foundation:environment": environment} {
+		entry, ok := history[0].Config[key]
+		if !ok || entry.Secret || entry.Value != want {
+			return nil, fmt.Errorf("legacy foundation %s deployed config %s does not match %q", legacy.StackName, key, want)
+		}
+	}
+	return r.Outputs(ctx, &legacy)
 }
 
 // Destroy selects the stack and runs `pulumi destroy`. Progress is streamed to
@@ -278,6 +416,16 @@ func (r *Runner) Outputs(ctx context.Context, ref *StackRef) (map[string]string,
 // interrupted operation, Destroy automatically runs `pulumi cancel` to release
 // the lock and retries the destroy once.
 func (r *Runner) Destroy(ctx context.Context, ref *StackRef, progress io.Writer) error {
+	return r.destroy(ctx, ref, progress, true)
+}
+
+// DestroyNoCancel refuses a locked stack rather than cancelling an operation
+// that may still belong to another desktop lifecycle worker.
+func (r *Runner) DestroyNoCancel(ctx context.Context, ref *StackRef, progress io.Writer) error {
+	return r.destroy(ctx, ref, progress, false)
+}
+
+func (r *Runner) destroy(ctx context.Context, ref *StackRef, progress io.Writer, allowCancel bool) error {
 	env := r.env(ref.BackendURL)
 	out, err := r.runCapture(ctx, ref.WorkDir, env, "stack", "select", ref.StackName)
 	if progress != nil && out != "" {
@@ -289,16 +437,16 @@ func (r *Runner) Destroy(ctx context.Context, ref *StackRef, progress io.Writer)
 		}
 		return fmt.Errorf("stack select: %w", err)
 	}
-	out, err = r.runCaptureTee(ctx, ref.WorkDir, env, progress, "destroy", "--yes", "--non-interactive", "--color", "never")
+	out, err = r.runCaptureTee(ctx, ref.WorkDir, env, progress, "destroy", "--stack", ref.StackName, "--yes", "--non-interactive", "--color", "never")
 	if err != nil {
-		if strings.Contains(out, "currently locked") {
+		if allowCancel && strings.Contains(out, "currently locked") {
 			if progress != nil {
 				_, _ = fmt.Fprintln(progress, "stack is locked by a previous operation; running pulumi cancel to release lock...")
 			}
-			if cancelErr := r.run(ctx, ref.WorkDir, env, progress, "cancel", "--yes"); cancelErr != nil {
+			if cancelErr := r.run(ctx, ref.WorkDir, env, progress, "cancel", "--stack", ref.StackName, "--yes"); cancelErr != nil {
 				return fmt.Errorf("pulumi destroy (locked; cancel failed: %v): %w", cancelErr, err)
 			}
-			if err2 := r.run(ctx, ref.WorkDir, env, progress, "destroy", "--yes", "--non-interactive", "--color", "never"); err2 != nil {
+			if err2 := r.run(ctx, ref.WorkDir, env, progress, "destroy", "--stack", ref.StackName, "--yes", "--non-interactive", "--color", "never"); err2 != nil {
 				return fmt.Errorf("pulumi destroy: %w", err2)
 			}
 			return nil
@@ -315,6 +463,9 @@ func (r *Runner) env(backendURL string) []string {
 	)
 	if r.AWSProfile != "" {
 		e = append(e, "AWS_PROFILE="+r.AWSProfile)
+	}
+	if r.AWSRegion != "" {
+		e = append(e, "AWS_REGION="+r.AWSRegion, "AWS_DEFAULT_REGION="+r.AWSRegion)
 	}
 	return e
 }
@@ -360,8 +511,8 @@ func (r *Runner) runCaptureTee(ctx context.Context, workDir string, env []string
 	return buf.String(), err
 }
 
-func (r *Runner) outputs(ctx context.Context, workDir string, env []string) (map[string]string, error) {
-	cmd := exec.CommandContext(ctx, "pulumi", "stack", "output", "--json") //nolint:gosec
+func (r *Runner) outputs(ctx context.Context, workDir string, env []string, stackName string) (map[string]string, error) {
+	cmd := exec.CommandContext(ctx, "pulumi", "stack", "output", "--stack", stackName, "--json") //nolint:gosec
 	cmd.Dir = workDir
 	cmd.Env = env
 	out, err := cmd.Output()
@@ -427,6 +578,9 @@ func ValidateFoundationOutputs(outputs map[string]string) error {
 }
 
 func ValidateFoundationOutputsForMode(outputs map[string]string, noDNS bool) error {
+	if noDNS && outputs[OutputZoneID] != "" {
+		return fmt.Errorf("--no-dns requires a no-DNS foundation; this foundation has a Route 53 zone")
+	}
 	required := []string{OutputSubnetID, OutputSGID, OutputInstanceProfile}
 	if !noDNS {
 		required = append(required, OutputZoneID)

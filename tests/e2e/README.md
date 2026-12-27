@@ -1,21 +1,33 @@
 # AWS desktop E2E scenarios
 
-This opt-in runner tests a desktop against the existing **dev** foundation and
+This opt-in runner tests a desktop against the foundation selected by its
+configuration and
 active AMI. It creates an isolated retained EFS workspace and desktop, each named
-`e2e-ai-desktops-<random ID>`, for this checkout's GitHub origin (or an explicit
+`e2e-desktopctl-<random ID>`, for this checkout's GitHub origin (or an explicit
 `--repo owner/desktopctl`). It does not use `eos-dev`, build AMIs,
 or create/destroy shared foundation infrastructure. These tests incur AWS costs.
+
+For a ca-central-1 setup with a resolving desktop DNS zone, use the named XDG
+config and the SSH scenario. It needs no separate bridgectl binary and cleans
+up after success. The runner uses direct SSH and cannot test `--no-dns`
+desktops, whose hostname is only the short desktop ID. Set
+`desktop.active_ami.ca-central-1` in the config before running it:
+
+```bash
+scripts/e2e.sh --config ~/.config/desktopctl/config-prod-ca-central-1.yaml \
+  --scenario ssh-login --cli ./bin/desktopctl
+```
 
 ## Run Codex authentication
 
 Build the two branches under test, then run:
 
 ```bash
-go build -o /tmp/ai-desktops-e2e ./cmd/ai-desktops
+go build -o /tmp/desktopctl-e2e ./cmd/desktopctl
 # In the bridgectl checkout containing the auth fix:
 GOOS=linux GOARCH=amd64 go build -o /tmp/bridgectl-e2e ./cmd/bridgectl
 # Back in desktopctl:
-bash scripts/e2e.sh --cli /tmp/ai-desktops-e2e \
+bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
   --bridgectl-binary /tmp/bridgectl-e2e --scenario codex-auth
 ```
 
@@ -28,7 +40,8 @@ identify the same private key file as `desktop.ssh_key_path` in the config:
 desktop creation and `secrets reload` both use that configured key. Mismatched
 overrides are rejected before cloud commands, including on reuse; choose the
 intended key in the CLI config before starting a run.
-Desktop defaults are `--env dev --instance-type m7i.large --workspace-mode efs`.
+Desktop defaults are the configured environment, `--instance-type m7i.large`,
+and `--workspace-mode efs`.
 `--timeout 30m` bounds provisioning and scenarios. Cleanup has its own 15-minute
 deadline.
 
@@ -45,17 +58,17 @@ returned. Raw CLI output is withheld because errors can contain secrets.
 
 ```bash
 # Keep even after all assertions pass:
-bash scripts/e2e.sh --cli /tmp/ai-desktops-e2e \
+bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
   --bridgectl-binary /tmp/bridgectl-e2e --keep
 
 # Reuse only resources in a previously generated manifest:
-bash scripts/e2e.sh --cli /tmp/ai-desktops-e2e \
-  --reuse /tmp/ai-desktops-e2e-EXAMPLE/state.json \
+bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
+  --reuse /tmp/desktopctl-e2e-EXAMPLE/state.json \
   --bridgectl-binary /tmp/bridgectl-e2e --keep
 
 # Explicitly terminate the recorded desktop, then delete its workspace:
-bash scripts/e2e.sh --cli /tmp/ai-desktops-e2e \
-  --cleanup /tmp/ai-desktops-e2e-EXAMPLE/state.json
+bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
+  --cleanup /tmp/desktopctl-e2e-EXAMPLE/state.json
 ```
 
 If initial creation stopped after creating the workspace, `--reuse` validates
@@ -102,7 +115,7 @@ are rejected before credentials are read or a refresh marker is written.
 A harmless metadata field added to that file
 simulates Codex refreshing credentials; a second authenticated session must
 preserve it. Two wrapper processes hold the real bridge-owned provider process
-groups alive after the answers. `ai-desktops secrets reload` must kill both
+groups alive after the answers. `desktopctl secrets reload` must kill both
 groups, replace the auth cache, and give a third session working account auth.
 This deterministic lifetime fixture avoids timing reload against model latency.
 The original provider config is restored on success and failure.
@@ -113,7 +126,7 @@ AWS secret. A successful test demonstrates local refresh-state preservation;
 it cannot prove that duplicating one account refresh token across many desktops
 produces independently refreshable upstream credentials.
 
-Desktop helper files are under `~/.local/share/ai-desktops-e2e/`. JSON files record
+Desktop helper files are under `~/.local/share/desktopctl-e2e/`. JSON files record
 only safe metadata. The original bridge configuration is kept separately in a
 mode-0600 restoration copy; provider arguments are read from that protected copy
 at execution and the copy is removed after restoration. If an interrupted SSH session leaves temporary provider
@@ -121,7 +134,7 @@ configuration installed, restore it before rerunning:
 
 ```bash
 XDG_RUNTIME_DIR=/run/user/$(id -u) python3 \
-  ~/.local/share/ai-desktops-e2e/codex-test.py restore
+  ~/.local/share/desktopctl-e2e/codex-test.py restore
 ```
 
 ## Add scenarios and test the runner offline

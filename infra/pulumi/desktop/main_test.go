@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"reflect"
+	"testing"
+
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	"testing"
 )
 
 type desktopMocks struct {
@@ -42,12 +44,13 @@ func TestDesktopSpotHibernation(t *testing.T) {
 		wantLookups                                   int
 	}{
 		{name: "supported spot", market: "spot", supported: true, memorySize: 16 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
-		{name: "Linux RAM boundary", market: "spot", supported: true, memorySize: 150 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
+		{name: "below Linux RAM boundary", market: "spot", supported: true, memorySize: 149 * 1024, wantHibernate: true, wantBehavior: "hibernate", wantLookups: 1},
+		{name: "Linux RAM boundary", market: "spot", supported: true, memorySize: 150 * 1024, wantBehavior: "stop", wantLookups: 1},
 		{name: "too much Linux RAM", market: "spot", supported: true, memorySize: 192 * 1024, wantBehavior: "stop", wantLookups: 1},
 		{name: "unsupported spot", market: "spot", wantBehavior: "stop", wantLookups: 1},
-		{name: "nested spot", market: "spot", nested: true, supported: true, wantBehavior: "stop"},
-		{name: "on demand", market: "on-demand", wantHibernate: true},
-		{name: "nested on demand", market: "on-demand", nested: true},
+		{name: "nested spot", market: "spot", nested: true, supported: true, wantBehavior: "stop", wantLookups: 1},
+		{name: "on demand", market: "on-demand", wantHibernate: true, wantLookups: 1},
+		{name: "nested on demand", market: "on-demand", nested: true, wantLookups: 1},
 		{name: "failed capability lookup", market: "spot", lookupError: true, wantLookups: 1},
 	}
 	for _, tt := range tests {
@@ -97,5 +100,20 @@ func TestDesktopSpotHibernation(t *testing.T) {
 				t.Fatal("root volume must be encrypted")
 			}
 		})
+	}
+}
+
+func TestValidateDesktopAllowedPorts(t *testing.T) {
+	got, err := validateDesktopAllowedPorts([]int{3000, 443, 3000, 9000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{3000, 443, 9000}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("validateDesktopAllowedPorts = %v, want %v", got, want)
+	}
+	for _, port := range []int{-1, 0, 22, 65536} {
+		if _, err := validateDesktopAllowedPorts([]int{port}); err == nil {
+			t.Errorf("port %d should be rejected", port)
+		}
 	}
 }

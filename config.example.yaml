@@ -1,6 +1,11 @@
-# ai-desktops example configuration
-# Copy to ~/.ai-desktops/config.yaml and fill in your values.
+# desktopctl example configuration
+# Copy to ~/.config/desktopctl/config.yaml and fill in your values.
 # Do NOT commit files containing real secrets or personal values.
+
+app:
+  # Browser companion bind address. Use a private server IP for direct network
+  # access; 0.0.0.0 listens on every IPv4 interface and prints a warning.
+  bind: 127.0.0.1
 
 aws:
   # AWS region where desktops will be provisioned
@@ -11,27 +16,32 @@ aws:
 
 pulumi:
   # S3 bucket name for Pulumi state storage.
-  # Created by `ai-desktops bootstrap`; must be globally unique.
-  backend_bucket: myorg-ai-desktops-pulumi-state
+  # Created by `desktopctl bootstrap`; must be globally unique.
+  backend_bucket: myorg-desktopctl-pulumi-state
 
   # Path to the repository root containing infra/pulumi/foundation and
   # infra/pulumi/desktop. Defaults to "." (current working directory).
   # Set to an absolute path if running the CLI from outside the repo root.
-  # infra_dir: /home/user/ai-desktops
+  # infra_dir: /home/user/desktopctl
 
 fleet:
   # DynamoDB table name for fleet metadata.
-  # Created by `ai-desktops bootstrap`.
-  table_name: ai-desktops-fleet-dev
+  # Created by `desktopctl bootstrap`.
+  table_name: desktopctl-fleet-dev-us-east-1
 
   # Default control-plane organization UUID for new desktop records and
   # organization-scoped list output. Can be overridden with --organization-id.
   # organization_id: 00000000-0000-4000-8000-000000000001
 
-  # Environment tag. Affects DNS zone selection:
-  #   prod  → desktops.orchael.com
-  #   dev   → desktops.orchael.dev (default)
+  # Environment tag. For new installs, run `desktopctl dns setup --zone
+  # desktops.example.com` to select and delegate your own desktop domain.
   environment: dev
+
+dns:
+  # Public hosted zone for desktop hostnames. `desktopctl dns setup --zone`
+  # writes this and the exact Route 53 hosted zone ID automatically.
+  zone: desktops.example.com
+  # hosted_zone_id: /hostedzone/Z1234567890
 
 github:
   # GitHub organization or user that owns all repos cloned onto desktops.
@@ -40,9 +50,9 @@ github:
   owner: myorg
 
   # AWS Secrets Manager secret path for this GitHub owner's credentials.
-  # Created automatically by `ai-desktops setup`. Contains github_token,
+  # Created automatically by `desktopctl setup`. Contains github_token,
   # ssh_private_key, and ssh_public_key as a JSON document.
-  github_secret: /ai-desktops/myorg/github
+  github_secret: /desktopctl/dev/us-east-1/myorg/github
 
   # Git commit identity written to the desktop's global git config.
   # Used as the author name and email for all commits made on the desktop.
@@ -57,11 +67,11 @@ github:
 
 operator:
   # AWS Secrets Manager path for operator-only credentials used by the
-  # ai-desktops CLI, not injected into desktop environments.
+  # desktopctl CLI, not injected into desktop environments.
   # Created/updated automatically when an operator env var such as
   # TAILSCALE_API_KEY is present during relevant commands.
-  # Default: /ai-desktops/<github.owner>
-  secret: /ai-desktops/myorg
+  # Default: /desktopctl/<github.owner>
+  secret: /desktopctl/dev/us-east-1/myorg
 
 desktop:
   # EC2 instance type for each desktop.
@@ -73,14 +83,21 @@ desktop:
   # Setting a value here forces that size for all desktops, disabling the automatic mobile/AVD default.
   # volume_size: 0
 
-  # Pre-baked AMI IDs per region, populated automatically by `ai-desktops ami build`.
+  # Pre-baked AMI IDs per region, populated automatically by `desktopctl ami build`.
   # When present, desktop creation uses these AMIs instead of the default Ubuntu map,
   # and cloud-init skips package installation (tools are already baked in).
-  # Run `ai-desktops ami list` to see current values.
+  # Run `desktopctl ami list` to see current values.
   # active_ami:
   #   us-east-1: ami-0123456789abcdef0
   #   us-east-2: ami-0123456789abcdef1
   #   us-west-2: ami-0123456789abcdef2
+
+  # Setup writes this trusted public AMI publisher account by default. When
+  # active_ami has no entry for the current region, create discovers the newest
+  # public AMI for this CLI's major version.
+  # public_ami_owner: "819363892004"
+  # public_ami_discovery_disabled: true  # persisted by setup when explicitly disabled
+  # public_ami_major: "1"  # optional override of the CLI major version
 
   # Android Virtual Devices to create at desktop boot.
   # Each entry defines an AVD that avdmanager will create for the ubuntu user.
@@ -107,9 +124,24 @@ desktop:
   # AWS Secrets Manager JSON secret containing this profile's environment vars.
   # Injected only when the configured profile is selected. A different profile
   # needs its own create --profile-secret value.
-  # profile_secret: /ai-desktops/markcallen/profiles/ai-desktop-profile
+  # profile_secret: /desktopctl/markcallen/profiles/ai-desktop-profile
 
 agent:
+  # Optional Secrets Manager JSON secret used only for bridgectl machine login
+  # during initial provisioning. Keep it separate from github.agent_secret and
+  # desktop-wide --secret values. Override per desktop with
+  # create --bridge-enrollment-secret (use --bridge-enrollment-secret= to disable).
+  # SecretString must be a JSON object containing either:
+  #   {"BRIDGECTL_ENROLL_KEY":"<Bridge-issued enrollment key>"}
+  # or a Bridge/ZITADEL service account credential:
+  #   {"BRIDGECTL_CLIENT_ID":"<id>","BRIDGECTL_CLIENT_SECRET":"<secret>",
+  #    "BRIDGECTL_OIDC_ISSUER":"https://<issuer>","BRIDGECTL_OIDC_PROJECT_ID":"<id>"}
+  # BRIDGECTL_BRIDGE_URL is optional; it must be an HTTPS origin. When absent,
+  # bridgectl uses its production default (https://bridge.orchael.com).
+  # Obtain an enrollment key or service account credential from Bridge before
+  # creating the desktop. This CLI validates that the AWS secret exists.
+  # bridge_enrollment_secret: /desktopctl/dev/us-east-1/myorg/bridgectl
+
   # Port where bridgectl listens on the desktop. Defaults to localhost-only.
   # When both Tailscale and step-ca are enabled, cloud-init binds this port to
   # the desktop's Tailscale IPv4 address for direct tailnet access.
@@ -126,7 +158,7 @@ agent:
 network:
   # Optional Tailscale tailnet/network default used when running create with
   # --tailscale. Requires TAILSCALE_AUTHKEY in the local environment or an
-  # existing /ai-desktops/<owner>/tailscale/<tailnet> secret with TS_AUTHKEY.
+  # existing /desktopctl/<env>/<region>/<owner>/tailscale/<tailnet> secret with TS_AUTHKEY.
   # Can be overridden per desktop with --tailscale-network, which also enables
   # Tailscale for that desktop.
   # tailscale_network: my-tailnet
@@ -137,7 +169,7 @@ pki:
   # when this config value is set. If the CA is reachable only over Tailscale,
   # also configure network.tailscale_network.
   # Requires STEP_CA_PROVISIONER_PASSWORD in the local environment or an existing
-  # /ai-desktops/<owner>/step-ca/<server> secret with STEP_CA_PROVISIONER_PASSWORD.
+  # /desktopctl/<env>/<region>/<owner>/step-ca/<server> secret with STEP_CA_PROVISIONER_PASSWORD.
   # Can be overridden per desktop with --step-ca.
   # step_ca_server: ca.my-tailnet.ts.net
 
@@ -152,7 +184,7 @@ pki:
 
   # Remote bridgectl clients trusted by the desktop's bridge server at startup.
   # The issuer normally matches the client's Step CA certificate common name.
-  # public_key_path is read from this machine during `ai-desktops create`; only
+  # public_key_path is read from this machine during `desktopctl create`; only
   # the public key is copied to the desktop. You can also pass one-off clients
   # with --step-ca-client issuer=<name>,public-key-path=<path>,required=true.
   # step_ca_clients:

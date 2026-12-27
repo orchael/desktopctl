@@ -20,36 +20,38 @@ func run(ctx *pulumi.Context) error {
 	if environment == "" {
 		environment = "dev"
 	}
+	region := cfg.Require("region")
+	scope := environment + "-" + region
 	fleetTable := cfg.Get("fleetTable")
 	if fleetTable == "" {
-		fleetTable = "ai-desktops-fleet-" + environment
+		fleetTable = "desktopctl-fleet-" + scope
 	}
 	amiTable := cfg.Get("amiTable")
 	if amiTable == "" {
-		amiTable = "ai-desktops-ami-" + environment
+		amiTable = "desktopctl-ami-" + scope
 	}
 	backendBucket := cfg.Require("backendBucket")
 	hostedZoneArn := cfg.Require("hostedZoneArn")
 	desktopRoleArn := cfg.Require("desktopRoleArn")
 	secretPrefix := cfg.Get("secretPrefix")
 	if secretPrefix == "" {
-		secretPrefix = "/ai-desktops/"
+		secretPrefix = "/desktopctl/"
 	}
 	externalID := cfg.RequireSecret("externalId")
 
 	roleName := cfg.Get("roleName")
 	if roleName == "" {
-		roleName = defaultRoleName(environment)
+		roleName = defaultRoleName(scope)
 	}
 	userName := cfg.Get("bootstrapUserName")
 	if userName == "" {
-		userName = defaultBootstrapUserName(environment)
+		userName = defaultBootstrapUserName(scope)
 	}
 
 	user, err := iam.NewUser(ctx, userName, &iam.UserArgs{
 		Name: pulumi.String(userName),
 		Tags: pulumi.StringMap{
-			"managed-by":  pulumi.String("ai-desktops"),
+			"managed-by":  pulumi.String("desktopctl"),
 			"environment": pulumi.String(environment),
 			"component":   pulumi.String("control-plane-access"),
 		},
@@ -78,7 +80,7 @@ func run(ctx *pulumi.Context) error {
 		Name:             pulumi.String(roleName),
 		AssumeRolePolicy: assumeRolePolicy,
 		Tags: pulumi.StringMap{
-			"managed-by":  pulumi.String("ai-desktops"),
+			"managed-by":  pulumi.String("desktopctl"),
 			"environment": pulumi.String(environment),
 			"component":   pulumi.String("control-plane-access"),
 		},
@@ -142,14 +144,20 @@ func assumeOnlyPolicy(roleArn string) map[string]any {
 }
 
 func defaultRoleName(environment string) string {
-	return "ai-desktops-control-plane-" + environment
+	return "desktopctl-control-plane-" + environment
 }
 
 func defaultBootstrapUserName(environment string) string {
-	return "ai-desktop-user-" + environment
+	return "desktopctl-user-" + environment
 }
 
 func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, desktopRoleArn, secretPrefix string) (string, error) {
+	roleARNParts := strings.SplitN(desktopRoleArn, ":", 6)
+	if len(roleARNParts) != 6 || roleARNParts[0] != "arn" || roleARNParts[1] == "" || roleARNParts[4] == "" {
+		return "", fmt.Errorf("desktopRoleArn must be an IAM role ARN")
+	}
+	alarmARN := fmt.Sprintf("arn:%s:cloudwatch:*:%s:alarm:desktopctl-*-d-*-root-disk", roleARNParts[1], roleARNParts[4])
+	volumeARN := fmt.Sprintf("arn:%s:ec2:*:%s:volume/*", roleARNParts[1], roleARNParts[4])
 	ddbFleetArn := fmt.Sprintf("arn:aws:dynamodb:*:*:table/%s", fleetTable)
 	ddbAMIArn := fmt.Sprintf("arn:aws:dynamodb:*:*:table/%s", amiTable)
 	secretArn := fmt.Sprintf("arn:aws:secretsmanager:*:*:secret:%s*", secretPrefix)
@@ -157,6 +165,24 @@ func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, 
 	policy := map[string]any{
 		"Version": "2012-10-17",
 		"Statement": []map[string]any{
+			{
+				"Sid":    "ManageDesktopRootDiskAlarms",
+				"Effect": "Allow",
+				"Action": []string{
+					"cloudwatch:PutMetricAlarm",
+					"cloudwatch:DeleteAlarms",
+					"cloudwatch:TagResource",
+					"cloudwatch:UntagResource",
+					"cloudwatch:ListTagsForResource",
+				},
+				"Resource": alarmARN,
+			},
+			{
+				"Sid":      "DescribeDesktopRootDiskAlarms",
+				"Effect":   "Allow",
+				"Action":   "cloudwatch:DescribeAlarms",
+				"Resource": "*",
+			},
 			{
 				"Sid":    "FleetTables",
 				"Effect": "Allow",
@@ -177,13 +203,19 @@ func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, 
 				"Resource": "*",
 			},
 			{
+				"Sid":      "ResizeDesktopRootVolumes",
+				"Effect":   "Allow",
+				"Action":   "ec2:ModifyVolume",
+				"Resource": volumeARN,
+			},
+			{
 				"Sid":      "EC2FleetLaunch",
 				"Effect":   "Allow",
 				"Action":   "ec2:RunInstances",
 				"Resource": "*",
 				"Condition": map[string]any{
 					"StringEquals": map[string]string{
-						"aws:RequestTag/managed-by": "ai-desktops",
+						"aws:RequestTag/managed-by": "desktopctl",
 					},
 				},
 			},
@@ -200,7 +232,7 @@ func controlPlaneRolePolicy(fleetTable, amiTable, backendBucket, hostedZoneArn, 
 				"Resource": "*",
 				"Condition": map[string]any{
 					"StringEquals": map[string]string{
-						"ec2:ResourceTag/managed-by": "ai-desktops",
+						"ec2:ResourceTag/managed-by": "desktopctl",
 					},
 				},
 			},

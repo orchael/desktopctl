@@ -195,8 +195,10 @@ func (c *HTTPSChecker) Run(ctx context.Context) CheckResult {
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return CheckResult{Name: c.name, Status: StatusFail,
-			Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		return CheckResult{
+			Name: c.name, Status: StatusFail,
+			Message: fmt.Sprintf("HTTP %d", resp.StatusCode),
+		}
 	}
 	return CheckResult{Name: c.name, Status: StatusPass}
 }
@@ -234,6 +236,29 @@ type SSHChecker struct {
 	// failureStatus allows optional services to report degraded health without
 	// hiding failures from required checks. The zero value means StatusFail.
 	failureStatus Status
+	hostKeyAlias  string
+}
+
+// UseSSHHostKeyAlias binds restore checks to a replacement EC2 instance's own
+// trusted-host entry, leaving the previous instance's hostname entry intact.
+func UseSSHHostKeyAlias(checkers []Checker, alias string) {
+	for _, checker := range checkers {
+		switch c := checker.(type) {
+		case *SSHChecker:
+			c.hostKeyAlias = alias
+		case *BootstrapStatusChecker:
+			c.hostKeyAlias = alias
+		case *SSHOptionalChecker:
+			c.hostKeyAlias = alias
+		}
+	}
+}
+
+func sshHostKeyAliasArgs(alias string) []string {
+	if alias == "" {
+		return nil
+	}
+	return []string{"-o", "HostKeyAlias=" + alias}
 }
 
 // NewSSHWarningChecker creates an SSH checker whose remote command failures
@@ -270,7 +295,7 @@ func (c *SSHChecker) Run(ctx context.Context) CheckResult {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "ssh", //nolint:gosec
+	args := []string{
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=10",
 		"-o", "BatchMode=yes",
@@ -279,7 +304,8 @@ func (c *SSHChecker) Run(ctx context.Context) CheckResult {
 		"-p", fmt.Sprintf("%d", c.port),
 		fmt.Sprintf("%s@%s", user, c.host),
 		c.command,
-	)
+	}
+	cmd := exec.CommandContext(ctx, "ssh", append(sshHostKeyAliasArgs(c.hostKeyAlias), args...)...) //nolint:gosec
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -296,7 +322,7 @@ func (c *SSHChecker) Run(ctx context.Context) CheckResult {
 	return CheckResult{Name: c.name, Status: StatusPass}
 }
 
-const bootstrapStatusPath = "/var/lib/ai-desktops/bootstrap-status.json"
+const bootstrapStatusPath = "/var/lib/desktopctl/bootstrap-status.json"
 
 type bootstrapStatus struct {
 	State      string `json:"state"`
@@ -309,15 +335,25 @@ type bootstrapStatus struct {
 // artifact written by cloud-init. Missing artifacts remain compatible with
 // desktops created before lifecycle reporting was introduced.
 type BootstrapStatusChecker struct {
-	host    string
-	port    int
-	user    string
-	keyPath string
-	timeout time.Duration
+	host           string
+	port           int
+	user           string
+	keyPath        string
+	timeout        time.Duration
+	hostKeyAlias   string
+	requireSuccess bool
 }
 
 func NewBootstrapStatusChecker(host string, port int, user, keyPath string, timeout time.Duration) *BootstrapStatusChecker {
 	return &BootstrapStatusChecker{host: host, port: port, user: user, keyPath: keyPath, timeout: timeout}
+}
+
+// NewRequiredBootstrapStatusChecker is used when restore readiness must wait
+// for bootstrap to finish. Missing artifacts remain a legacy-image fallback.
+func NewRequiredBootstrapStatusChecker(host string, port int, user, keyPath string, timeout time.Duration) *BootstrapStatusChecker {
+	c := NewBootstrapStatusChecker(host, port, user, keyPath, timeout)
+	c.requireSuccess = true
+	return c
 }
 
 func (c *BootstrapStatusChecker) Name() string { return "bootstrap-state" }
@@ -333,7 +369,7 @@ func (c *BootstrapStatusChecker) Run(ctx context.Context) CheckResult {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	command := bootstrapStatusCommand()
-	cmd := exec.CommandContext(ctx, "ssh", //nolint:gosec
+	args := []string{
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=10",
 		"-o", "BatchMode=yes",
@@ -342,7 +378,8 @@ func (c *BootstrapStatusChecker) Run(ctx context.Context) CheckResult {
 		"-p", fmt.Sprintf("%d", c.port),
 		fmt.Sprintf("%s@%s", user, c.host),
 		command,
-	)
+	}
+	cmd := exec.CommandContext(ctx, "ssh", append(sshHostKeyAliasArgs(c.hostKeyAlias), args...)...) //nolint:gosec
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		message := strings.TrimSpace(string(out))
@@ -351,7 +388,18 @@ func (c *BootstrapStatusChecker) Run(ctx context.Context) CheckResult {
 		}
 		return CheckResult{Name: c.Name(), Status: StatusFail, Message: message}
 	}
-	return interpretBootstrapStatus(out)
+	result := interpretBootstrapStatus(out)
+	if c.requireSuccess {
+		result = requiredBootstrapResult(result)
+	}
+	return result
+}
+
+func requiredBootstrapResult(result CheckResult) CheckResult {
+	if result.Status == StatusWarning && result.Message != "status artifact missing (desktop may predate lifecycle reporting)" {
+		result.Status = StatusFail
+	}
+	return result
 }
 
 func bootstrapStatusCommand() string {
@@ -412,15 +460,16 @@ func malformedBootstrapStatusResult() CheckResult {
 // configured). SSH transport failures (exit code 255: DNS, auth, connection
 // refused) are treated as hard failures so they are not masked as "skipped".
 type SSHOptionalChecker struct {
-	name    string
-	host    string
-	port    int
-	user    string
-	keyPath string
-	prereq  string // must exit 0 for the check to run
-	command string
-	skip    string // message returned when prereq exits non-zero on the remote
-	timeout time.Duration
+	name         string
+	host         string
+	port         int
+	user         string
+	keyPath      string
+	prereq       string // must exit 0 for the check to run
+	command      string
+	skip         string // message returned when prereq exits non-zero on the remote
+	timeout      time.Duration
+	hostKeyAlias string
 }
 
 // NewSSHOptionalChecker creates a checker that skips when prereq exits non-zero
@@ -454,6 +503,7 @@ func (c *SSHOptionalChecker) Run(ctx context.Context) CheckResult {
 		"-p", fmt.Sprintf("%d", c.port),
 		fmt.Sprintf("%s@%s", user, c.host),
 	}
+	sshArgs = append(sshHostKeyAliasArgs(c.hostKeyAlias), sshArgs...)
 
 	prereqCmd := exec.CommandContext(ctx, "ssh", append(sshArgs, c.prereq)...) //nolint:gosec
 	if err := prereqCmd.Run(); err != nil {
@@ -562,12 +612,16 @@ func shellQuote(s string) string {
 
 // SystemCheckers returns checks for system health (disk, memory, services, certificate,
 // swap file, and CloudWatch agent).
+const rootDiskSpaceCommand = `output=$(df -P /) && printf '%s\n' "$output" | awk 'NR == 2 && $5 ~ /^[0-9]+%$/ { usage = $5; sub(/%$/, "", usage); found = 1; if (usage < 85) ok = 1 } END { exit !(found && ok) }'`
+
 func SystemCheckers(hostname string, sshPort int, user, keyPath string) []Checker {
 	t := 20 * time.Second
 	return []Checker{
 		NewBootstrapStatusChecker(hostname, sshPort, user, keyPath, t),
 		NewSSHChecker("disk-space", hostname, sshPort, user, keyPath,
 			"[ $(df /workspace | tail -1 | awk '{print $4}') -gt 1048576 ]", t), // >1GB free
+		NewSSHChecker("root-disk-space", hostname, sshPort, user, keyPath,
+			rootDiskSpaceCommand, t),
 		NewSSHChecker("memory-available", hostname, sshPort, user, keyPath,
 			"[ $(free -m | grep Mem | awk '{print $7}') -gt 512 ]", t), // >512MB free
 		NewSSHChecker("certbot-cert-valid", hostname, sshPort, user, keyPath,
@@ -596,6 +650,8 @@ func SystemCheckers(hostname string, sshPort int, user, keyPath string) []Checke
 // user service under the ubuntu account and starts in the /workspace/<repo>
 // working directory. Checks verify the CLI is present, config and credentials
 // are in place, and the user service is active.
+const bridgectlServiceActiveScript = `systemctl --user is-active --quiet bridgectl.service && exit 0; if bridgectl server status 2>/dev/null | grep -q "^Server: running$"; then printf "bridgectl.service is inactive while a direct server is running; finish its sessions, stop it with bridgectl server stop --direct (or bridgectl server stop on older releases), then start bridgectl.service\n"; else printf "bridgectl.service is inactive\n"; fi; exit 1`
+
 func BridgectlCheckers(hostname string, sshPort int, user, keyPath string) []Checker {
 	t := 20 * time.Second
 	ubuntuUID := `$(id -u ubuntu)`
@@ -625,8 +681,8 @@ func BridgectlCheckers(hostname string, sshPort int, user, keyPath string) []Che
 		// Systemd user service status (checked as ubuntu via XDG_RUNTIME_DIR)
 		NewSSHChecker("bridgectl-service-active", hostname, sshPort, user, keyPath,
 			fmt.Sprintf(
-				`sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/%s systemctl --user is-active bridgectl`,
-				ubuntuUID,
+				`sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/%s sh -c %s`,
+				ubuntuUID, shellQuote(bridgectlServiceActiveScript),
 			), t),
 	}
 }
@@ -650,9 +706,9 @@ func DesktopWebCheckers(hostname string, sshPort int, user, keyPath string) []Ch
 	t := 20 * time.Second
 	return []Checker{
 		NewSSHChecker("desktop-web-active", hostname, sshPort, user, keyPath,
-			"systemctl is-active ai-desktops-web", t),
+			"systemctl is-active desktopctl-web", t),
 		NewSSHChecker("desktop-web-version", hostname, sshPort, user, keyPath,
-			`node -e "process.stdout.write(require('/opt/ai-desktops/web/node_modules/@orchael/desktopctl/package.json').version)"`, t),
+			`node -e "process.stdout.write(require('/opt/desktopctl/web/node_modules/@orchael/desktopctl/package.json').version)"`, t),
 	}
 }
 
@@ -695,7 +751,7 @@ func TailscaleCheckers(hostname string, sshPort int, user, keyPath string, netwo
 		NewSSHChecker("tailscale-running", hostname, sshPort, user, keyPath,
 			`tailscale status --json | python3 -c "import json,sys; exit(0 if json.load(sys.stdin).get('BackendState') == 'Running' else 1)"`, t),
 		NewSSHChecker("tailscale-network-metadata", hostname, sshPort, user, keyPath,
-			fmt.Sprintf("grep -qxF %s /opt/ai-desktops/tailscale.env", shellQuote(`TAILSCALE_NETWORK="`+network+`"`)), t),
+			fmt.Sprintf("grep -qxF %s /opt/desktopctl/tailscale.env", shellQuote(`TAILSCALE_NETWORK="`+network+`"`)), t),
 		NewSSHOptionalChecker("bridgectl-tailscale-listener", hostname, sshPort, user, keyPath,
 			"test -s /home/ubuntu/.config/bridgectl/step-ca.env", "step-ca not configured",
 			fmt.Sprintf(`TAILSCALE_IP=$(tailscale ip -4 | head -n 1) && test -n "$TAILSCALE_IP" && (grep -qxF "  listen: \"${TAILSCALE_IP}:%[1]d\"" /home/ubuntu/.config/bridgectl/config.yaml || grep -qxF "  listen: ${TAILSCALE_IP}:%[1]d" /home/ubuntu/.config/bridgectl/config.yaml) && (ss -tln | awk '{print $4}' | grep -qx "${TAILSCALE_IP}:%[1]d" || ss -tln | awk '{print $4}' | grep -qx "[::ffff:${TAILSCALE_IP}]:%[1]d")`, bridgePort),
@@ -782,6 +838,22 @@ func AVDCheckers(hostname string, sshPort int, user, keyPath string, avdNames []
 			),
 			t,
 		))
+	}
+	return checkers
+}
+
+// AVDRequiredCheckers fail restore readiness if the Android SDK or any named
+// disposable AVD was not recreated on the replacement instance.
+func AVDRequiredCheckers(hostname string, sshPort int, user, keyPath string, avdNames []string) []Checker {
+	if len(avdNames) == 0 {
+		return nil
+	}
+	t := 30 * time.Second
+	checkers := make([]Checker, 0, len(avdNames)+1)
+	checkers = append(checkers, NewSSHChecker("avdmanager-installed", hostname, sshPort, user, keyPath, avdmanagerPrereq, t))
+	for _, name := range avdNames {
+		command := fmt.Sprintf(`sudo -u ubuntu env HOME=/home/ubuntu ANDROID_HOME=/opt/android-sdk /opt/android-sdk/cmdline-tools/latest/bin/avdmanager list avd | grep -qF %s`, shellQuote("Name: "+name))
+		checkers = append(checkers, NewSSHChecker("avd-"+name, hostname, sshPort, user, keyPath, command, t))
 	}
 	return checkers
 }

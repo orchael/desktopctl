@@ -2,9 +2,14 @@ package packer
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestRepositoryPinsGo126Everywhere(t *testing.T) {
@@ -44,10 +49,10 @@ func TestRepositoryPinsGo126Everywhere(t *testing.T) {
 		`variable "go_version"`,
 		`GoVersion                  = var.go_version`,
 		`go_version=${var.go_version}`,
-		`go_version                    = var.go_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+go_version\s+= var\.go_version$`)
 	for _, want := range []string{
 		"    - name: Remove any existing Go installation",
 		"        path: /usr/local/go",
@@ -70,6 +75,17 @@ func assertFileContains(t *testing.T, name, want string) {
 	}
 }
 
+func assertFileMatches(t *testing.T, name, pattern string) {
+	t.Helper()
+	contents, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	if !regexp.MustCompile(pattern).Match(contents) {
+		t.Fatalf("%s must match %q", name, pattern)
+	}
+}
+
 func TestAMIPlaybookInstallsGoogleCloudCLI(t *testing.T) {
 	for _, want := range []string{
 		"    - name: Download Google Cloud apt signing key",
@@ -85,6 +101,13 @@ func TestAMIPlaybookInstallsGoogleCloudCLI(t *testing.T) {
 	}
 }
 
+func TestAMIPlaybookRetriesTransientAPTDownloads(t *testing.T) {
+	assertFileContains(t, "playbook.yml", `/etc/apt/sources.list.d/ubuntu.sources`)
+	assertFileContains(t, "playbook.yml", `https://archive.ubuntu.com/ubuntu`)
+	assertFileContains(t, "playbook.yml", `/etc/apt/apt.conf.d/80-desktopctl-retries`)
+	assertFileContains(t, "playbook.yml", `Acquire::Retries "3";`)
+}
+
 func TestAMIPlaybookMasksGenericBridgeUnit(t *testing.T) {
 	for _, want := range []string{
 		"    - name: Mask package bridge user service for ubuntu",
@@ -96,10 +119,16 @@ func TestAMIPlaybookMasksGenericBridgeUnit(t *testing.T) {
 	}
 }
 
+func TestAMIPlaybookConfiguresBridgeSessionPersistence(t *testing.T) {
+	assertFileContains(t, "playbook.yml", "          persistence:\n            db_path: /home/ubuntu/.config/bridgectl/sessions.db")
+}
+
 func TestAMIConfiguresVimAsDefaultEditor(t *testing.T) {
 	for _, want := range []string{
 		"- name: Configure Git editor for ubuntu",
-		"git config --global core.editor vim",
+		"community.general.git_config:",
+		"        name: core.editor",
+		"        value: vim",
 		"- name: Add default editor to desktop sessions",
 		"- name: Add visual editor to desktop sessions",
 		"- name: Add Git editor to desktop sessions",
@@ -107,14 +136,15 @@ func TestAMIConfiguresVimAsDefaultEditor(t *testing.T) {
 		`line: 'VISUAL=vim'`,
 		`line: 'GIT_EDITOR=vim'`,
 		"- name: Verify Git editor configuration in AMI",
-		"git config --global --get core.editor",
+		"community.general.git_config_info:",
+		"- name: Require Vim as the Git editor in AMI",
 		"- name: Verify default editor environment in AMI",
 	} {
 		assertFileContains(t, "playbook.yml", want)
 	}
 }
 
-func TestAMIPlaybookInstallsHelmWithHomebrew(t *testing.T) {
+func TestAMIPlaybookInstallsPinnedHelmArchive(t *testing.T) {
 	playbook, err := os.ReadFile("playbook.yml")
 	if err != nil {
 		t.Fatalf("read AMI playbook: %v", err)
@@ -125,13 +155,20 @@ func TestAMIPlaybookInstallsHelmWithHomebrew(t *testing.T) {
 		`    - name: Require helm_version
       ansible.builtin.assert:
         that: helm_version is defined and helm_version | length > 0`,
-		`    - name: Install Helm via Homebrew
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/brew install helm
-      args:
-        creates: /home/linuxbrew/.linuxbrew/bin/helm
-      become: false`,
+		`    - name: Require helm_sha256
+      ansible.builtin.assert:
+        that: helm_sha256 is defined and helm_sha256 is match('^[0-9a-f]{64}$')`,
+		`    - name: Download pinned Helm release
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:{{ helm_sha256 }}"`,
+		`    - name: Install pinned Helm binary
+      ansible.builtin.copy:
+        src: /tmp/desktopctl-helm/linux-amd64/helm
+        dest: /usr/local/bin/helm`,
 		`    - name: Verify Helm is installed
-      ansible.builtin.command: /home/linuxbrew/.linuxbrew/bin/helm version --short
+      ansible.builtin.command: /usr/local/bin/helm version --short
       register: helm_ver_out
       changed_when: false
       become: false`,
@@ -186,10 +223,10 @@ func TestAMIConfigurationPinsTerraformVersion(t *testing.T) {
 		`variable "terraform_version"`,
 		`TerraformVersion           = var.terraform_version`,
 		`terraform_version=${var.terraform_version}`,
-		`terraform_version             = var.terraform_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+terraform_version\s+= var\.terraform_version$`)
 }
 
 func TestAMIConfigurationPinsHelmVersion(t *testing.T) {
@@ -202,19 +239,24 @@ func TestAMIConfigurationPinsHelmVersion(t *testing.T) {
 		t.Fatalf("read Packer template: %v", err)
 	}
 
-	if !strings.Contains(string(vars), `helm_version                  = "v4.3.0"`) {
-		t.Fatal("Packer variables must pin Helm v4.3.0")
+	if !strings.Contains(string(vars), `helm_version                  = "v4.3.1"`) {
+		t.Fatal("Packer variables must pin Helm v4.3.1")
+	}
+	if !strings.Contains(string(vars), `helm_sha256                   = "0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b"`) {
+		t.Fatal("Packer variables must pin the verified Helm archive SHA-256")
 	}
 	for _, want := range []string{
 		`variable "helm_version"`,
+		`variable "helm_sha256"`,
 		`HelmVersion                = var.helm_version`,
 		`helm_version=${var.helm_version}`,
-		`helm_version                  = var.helm_version`,
+		`helm_sha256=${var.helm_sha256}`,
 	} {
 		if !strings.Contains(string(template), want) {
 			t.Errorf("Packer template does not propagate Helm pin %q", want)
 		}
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+helm_version\s+= var\.helm_version$`)
 }
 
 func TestAMIPlaybookInstallsPinnedVSCode(t *testing.T) {
@@ -226,7 +268,7 @@ func TestAMIPlaybookInstallsPinnedVSCode(t *testing.T) {
 		`Signed-By: /etc/apt/keyrings/microsoft.asc`,
 		`url: "https://packages.microsoft.com/repos/code/pool/main/c/code/code_{{ vscode_version }}_amd64.deb"`,
 		`checksum: "sha256:{{ vscode_sha256 }}"`,
-		`deb: /opt/ai-desktops/vscode.deb`,
+		`deb: /opt/desktopctl/vscode.deb`,
 		`ansible.builtin.command: dpkg-query -W -f='${Version}' code`,
 		`vscode_installed_version.stdout == vscode_version`,
 		`path: /usr/share/applications/com.microsoft.VSCode.desktop`,
@@ -245,6 +287,177 @@ func TestAMIPlaybookInstallsPinnedVSCode(t *testing.T) {
 		`vscode_sha256=${var.vscode_sha256}`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
+	}
+}
+
+func TestAMIPlaybookConfiguresDesktopLaunchers(t *testing.T) {
+	for _, want := range []string{
+		"URIs: https://dl.google.com/linux/chrome/deb/",
+		"Signed-By: /etc/apt/keyrings/google-chrome.asc",
+		"- google-chrome-stable",
+		"- pcmanfm",
+		"- x11-utils",
+		"- wmctrl",
+		"/home/ubuntu/Desktop/{{ item }}.desktop",
+		"/usr/share/applications/io.elementary.terminal.desktop",
+		"/usr/share/applications/google-chrome.desktop",
+		"/home/ubuntu/.config/autostart/{{ item }}.desktop",
+		"/usr/local/bin/desktopctl-first-session",
+		"desktop-file-validate {{ item }}",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+	for name, wants := range map[string][]string{
+		"Terminal.desktop":                 {"Type=Link", "URL=/usr/share/applications/io.elementary.terminal.desktop", "Icon=utilities-terminal"},
+		"Chrome.desktop":                   {"Type=Link", "URL=/usr/share/applications/google-chrome.desktop", "Icon=google-chrome"},
+		"desktopctl-icons.desktop":         {"Exec=pcmanfm --desktop --profile desktopctl", "OnlyShowIn=Pantheon;"},
+		"desktopctl-first-session.desktop": {"Exec=/usr/local/bin/desktopctl-first-session", "OnlyShowIn=Pantheon;"},
+	} {
+		for _, want := range wants {
+			assertFileContains(t, filepath.Join("files", name), want)
+		}
+	}
+}
+
+func TestFirstDesktopSessionOpensAppsOnce(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "launches")
+	windowPath := filepath.Join(dir, "windows")
+	for app, class := range map[string]string{"x-terminal-emulator": "terminal", "google-chrome-stable": "chrome"} {
+		stub := "#!/bin/sh\nprintf '%s\\n' " + app + " >> \"$DESKTOPCTL_TEST_LAUNCHES\"\nprintf '0x1 0 " + class + "." + class + " host title\\n' >> \"$DESKTOPCTL_TEST_WINDOWS\"\n"
+		if err := os.WriteFile(filepath.Join(bin, app), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "wmctrl"), []byte("#!/bin/sh\ncat \"$DESKTOPCTL_TEST_WINDOWS\" 2>/dev/null || true\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "xprop"), []byte("#!/bin/sh\necho '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x1'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/sh\n/bin/sleep 0.05\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for run := 0; run < 2; run++ {
+		cmd := exec.Command("sh", "files/desktopctl-first-session")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "XDG_STATE_HOME="+filepath.Join(dir, "state"), "DESKTOPCTL_TEST_LAUNCHES="+logPath, "DESKTOPCTL_TEST_WINDOWS="+windowPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("run %d: %v: %s", run+1, err, out)
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		data, err := os.ReadFile(logPath)
+		if err == nil && strings.Count(string(data), "\n") == 2 {
+			if !strings.Contains(string(data), "x-terminal-emulator\n") || !strings.Contains(string(data), "google-chrome-stable\n") {
+				t.Fatalf("launched unexpected apps: %q", data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected each app to launch once, got %q (%v)", data, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFirstDesktopSessionRetriesOnlyFailedApp(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "launches")
+	windowPath := filepath.Join(dir, "windows")
+	for app, script := range map[string]string{
+		"x-terminal-emulator":  "#!/bin/sh\nprintf 'terminal\\n' >> \"$DESKTOPCTL_TEST_LAUNCHES\"\nprintf '0x1 0 terminal.terminal host title\\n' >> \"$DESKTOPCTL_TEST_WINDOWS\"\n",
+		"google-chrome-stable": "#!/bin/sh\nprintf 'chrome\\n' >> \"$DESKTOPCTL_TEST_LAUNCHES\"\nif [ \"${DESKTOPCTL_TEST_FAIL_CHROME:-}\" = 1 ]; then /bin/sleep 0.2; exit 9; fi\nprintf '0x2 0 chrome.chrome host title\\n' >> \"$DESKTOPCTL_TEST_WINDOWS\"\n",
+		"xprop":                "#!/bin/sh\necho '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x1'\n",
+		"wmctrl":               "#!/bin/sh\ncat \"$DESKTOPCTL_TEST_WINDOWS\" 2>/dev/null || true\n",
+		"sleep":                "#!/bin/sh\n/bin/sleep 0.05\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, app), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stateHome := filepath.Join(dir, "state")
+	for run := 0; run < 3; run++ {
+		cmd := exec.Command("sh", "files/desktopctl-first-session")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "XDG_STATE_HOME="+stateHome, "DESKTOPCTL_TEST_LAUNCHES="+logPath, "DESKTOPCTL_TEST_WINDOWS="+windowPath)
+		if run == 0 {
+			cmd.Env = append(cmd.Env, "DESKTOPCTL_TEST_FAIL_CHROME=1")
+		}
+		out, err := cmd.CombinedOutput()
+		if run == 0 && err == nil {
+			t.Fatalf("failing Chrome launch was marked successful: %s", out)
+		}
+		if run > 0 && err != nil {
+			t.Fatalf("run %d: %v: %s", run+1, err, out)
+		}
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); strings.Count(got, "terminal\n") != 1 || strings.Count(got, "chrome\n") != 2 {
+		t.Fatalf("want one terminal launch and two Chrome attempts, got %q", got)
+	}
+	for _, name := range []string{"terminal-started", "chrome-started"} {
+		if _, err := os.Stat(filepath.Join(stateHome, "desktopctl", name)); err != nil {
+			t.Fatalf("missing %s marker: %v", name, err)
+		}
+	}
+}
+
+func TestFirstDesktopSessionRetriesWhenWindowManagerBecomesReady(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for app, script := range map[string]string{
+		"x-terminal-emulator":  "#!/bin/sh\nprintf 'terminal\\n' >> \"$DESKTOPCTL_TEST_LAUNCHES\"\nprintf '0x1 0 terminal.terminal host title\\n' >> \"$DESKTOPCTL_TEST_WINDOWS\"\n",
+		"google-chrome-stable": "#!/bin/sh\nprintf 'chrome\\n' >> \"$DESKTOPCTL_TEST_LAUNCHES\"\nprintf '0x2 0 chrome.chrome host title\\n' >> \"$DESKTOPCTL_TEST_WINDOWS\"\n",
+		"xprop":                "#!/bin/sh\nif [ -e \"$DESKTOPCTL_TEST_WM_READY\" ]; then echo '_NET_SUPPORTING_WM_CHECK(WINDOW): window id # 0x1'; else exit 1; fi\n",
+		"wmctrl":               "#!/bin/sh\ncat \"$DESKTOPCTL_TEST_WINDOWS\" 2>/dev/null || true\n",
+		"sleep":                "#!/bin/sh\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, app), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stateHome := filepath.Join(dir, "state")
+	logPath := filepath.Join(dir, "launches")
+	windowPath := filepath.Join(dir, "windows")
+	readyPath := filepath.Join(dir, "wm-ready")
+	for run := 0; run < 2; run++ {
+		cmd := exec.Command("sh", "files/desktopctl-first-session")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "XDG_STATE_HOME="+stateHome, "DESKTOPCTL_TEST_LAUNCHES="+logPath, "DESKTOPCTL_TEST_WINDOWS="+windowPath, "DESKTOPCTL_TEST_WM_READY="+readyPath)
+		out, err := cmd.CombinedOutput()
+		if run == 0 {
+			if err == nil {
+				t.Fatalf("startup succeeded without a window manager: %s", out)
+			}
+			if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+				t.Fatalf("applications launched before window manager was ready: %v", err)
+			}
+			if err := os.WriteFile(readyPath, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		} else if err != nil {
+			t.Fatalf("retry after window manager ready: %v: %s", err, out)
+		}
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); strings.Count(got, "terminal\n") != 1 || strings.Count(got, "chrome\n") != 1 {
+		t.Fatalf("want each app launched once after readiness, got %q", got)
 	}
 }
 
@@ -328,20 +541,118 @@ func TestAMIPlaybookIncludesPinnedDeveloperTerminalRole(t *testing.T) {
       ansible.builtin.command: /usr/bin/gh config set editor vim`)
 }
 
-func TestAMIPlaybookTrustsBallastTapBeforeLoadingIt(t *testing.T) {
-	playbook, err := os.ReadFile("playbook.yml")
-	if err != nil {
-		t.Fatalf("read AMI playbook: %v", err)
+func TestAMIInstallsPinnedBallastAndUserSetup(t *testing.T) {
+	assertFileContains(t, "variables.pkrvars.hcl", `ballast_version               = "v6.0.0"`)
+	assertFileContains(t, "variables.pkrvars.hcl", `ballast_sha256                = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"`)
+	for _, want := range []string{
+		`variable "ballast_version"`,
+		`variable "ballast_sha256"`,
+		`BallastVersion             = var.ballast_version`,
+		`ballast_version=${var.ballast_version} ballast_sha256=${var.ballast_sha256}`,
+	} {
+		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+ballast_version\s+= var\.ballast_version$`)
+	for _, want := range []string{
+		"ballast_version is match('^v6\\.0\\.[0-9]+$')",
+		`checksum: "sha256:{{ ballast_sha256 }}"`,
+		"dest: /usr/local/bin/ballast",
+		"ballast setup --target claude,codex",
+		"ballast setup --status --target claude,codex",
+		"CODEX_HOME: /home/ubuntu/.config/bridgectl/codex-home",
+		"ballast setup --target codex",
+		"ballast setup --status --target codex",
+		"become_user: ubuntu",
+		"claude: MCP configured",
+		"codex: MCP configured",
+		"ballast_ver_out.stdout == (ballast_version | regex_replace('^v', ''))",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+}
 
-	contents := string(playbook)
-	trust := strings.Index(contents, "brew trust --tap everydaydevopsio/ballast")
-	tap := strings.Index(contents, "brew tap everydaydevopsio/ballast")
-	if trust < 0 || tap < 0 {
-		t.Fatal("AMI playbook must explicitly trust and tap everydaydevopsio/ballast")
+func TestAMIConfiguresSharedPilotMCP(t *testing.T) {
+	for _, want := range []string{
+		"src: ../internal/provision/pilot_display_detect.sh",
+		"npm install --prefix /opt/desktopctl/pilot --no-save --package-lock=false --ignore-scripts @everydaydevopsio/pilot@0.7.1",
+		"/opt/desktopctl/pilot/node_modules/.bin/pilot --version",
+		"pilot_version_result.stdout == '0.7.1'",
+		"src: ../internal/provision/pilot_mcp_setup.py",
+		"dest: /usr/local/bin/desktopctl-pilot-mcp-setup",
+		"Configure Pilot MCP for Claude and both Codex homes",
+		"desktopctl-pilot-mcp-setup --home /home/ubuntu",
+		"desktopctl-pilot-mcp-setup --home /home/ubuntu --status",
+		"Require Pilot MCP and tool approvals",
+	} {
+		assertFileContains(t, "playbook.yml", want)
 	}
-	if trust > tap {
-		t.Fatal("AMI playbook must trust everydaydevopsio/ballast before Homebrew loads the tap")
+}
+
+func TestAMIInstallsMCAKubernetesMCP(t *testing.T) {
+	for _, want := range []string{
+		"npm install --prefix /opt/desktopctl/mca --no-save --package-lock=false kubernetes-mcp-server@0.0.67",
+		"/opt/desktopctl/mca/node_modules/.bin/kubernetes-mcp-server --version",
+		"mca_mcp_version_result.stdout is match('^v0[.]0[.]67$')",
+	} {
+		assertFileContains(t, "playbook.yml", want)
+	}
+	data, err := os.ReadFile("playbook.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "mca_mcp_version_result.stdout is match('"
+	_, expression, found := strings.Cut(string(data), prefix)
+	if !found {
+		t.Fatal("MCA MCP version assertion missing")
+	}
+	pattern, _, found := strings.Cut(expression, "')")
+	if !found {
+		t.Fatal("MCA MCP version assertion is malformed")
+	}
+	version := regexp.MustCompile(pattern)
+	for _, value := range []string{"v0.0.67", "0.0.67", "v0.0.670", "v0.0.67-rc.1"} {
+		if got, want := version.MatchString(value), value == "v0.0.67"; got != want {
+			t.Errorf("version assertion matched %q = %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestAMIBallastSetupAssertionsAreYAMLStrings(t *testing.T) {
+	data, err := os.ReadFile("playbook.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plays []struct {
+		Tasks []map[string]any `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal(data, &plays); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, play := range plays {
+		for _, task := range play.Tasks {
+			name, _ := task["name"].(string)
+			if name != "Require Ballast user SDLC guidance, skill, and MCP" && name != "Require Ballast in bridgectl Codex home" {
+				continue
+			}
+			seen++
+			assertion, ok := task["ansible.builtin.assert"].(map[string]any)
+			if !ok {
+				t.Fatalf("%s: missing assert task", name)
+			}
+			conditions, ok := assertion["that"].([]any)
+			if !ok || len(conditions) == 0 {
+				t.Fatalf("%s: missing assertion conditions", name)
+			}
+			for _, condition := range conditions {
+				if _, ok := condition.(string); !ok {
+					t.Fatalf("%s: condition parsed as %T, want string", name, condition)
+				}
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("found %d Ballast setup assertions, want 2", seen)
 	}
 }
 
@@ -351,21 +662,21 @@ func TestAMIConfigurationPinsPlaywright(t *testing.T) {
 		`variable "playwright_version"`,
 		`PlaywrightVersion          = var.playwright_version`,
 		`playwright_version=${var.playwright_version}`,
-		`playwright_version            = var.playwright_version`,
 	} {
 		assertFileContains(t, "ubuntu-desktop.pkr.hcl", want)
 	}
+	assertFileMatches(t, "ubuntu-desktop.pkr.hcl", `(?m)^\s+playwright_version\s+= var\.playwright_version$`)
 	assertFileContains(t, "playbook.yml", `playwright_version={{ playwright_version }}`)
 }
 
 func TestAMIPlaybookInstallsSharedPlaywrightChromium(t *testing.T) {
 	for _, want := range []string{
 		`- name: Require playwright_version`,
-		`path: /opt/ai-desktops/playwright-browsers`,
-		`PLAYWRIGHT_BROWSERS_PATH: /opt/ai-desktops/playwright-browsers`,
+		`path: /opt/desktopctl/playwright-browsers`,
+		`PLAYWRIGHT_BROWSERS_PATH: /opt/desktopctl/playwright-browsers`,
 		`playwright@{{ playwright_version }}`,
 		`install --with-deps chromium`,
-		`DefaultEnvironment=PLAYWRIGHT_BROWSERS_PATH=/opt/ai-desktops/playwright-browsers`,
+		`DefaultEnvironment=PLAYWRIGHT_BROWSERS_PATH=/opt/desktopctl/playwright-browsers`,
 		`path: /etc/environment`,
 		`- name: Verify shared Playwright Chromium launches as ubuntu`,
 		`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"`,
