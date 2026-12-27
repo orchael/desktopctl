@@ -22,7 +22,16 @@ jobs:
       - name: Install Ansible lint and Packer collections
         run: |
           python -m pip install ansible-lint==26.6.0
-          ansible-galaxy collection install -r packer/requirements.yml
+          if ansible-galaxy collection install -r packer/requirements.yml 2>&1 | tee "$RUNNER_TEMP/ansible-galaxy-install.log"; then
+            :
+          elif grep -q 'HTTP Code: 503' "$RUNNER_TEMP/ansible-galaxy-install.log"; then
+            echo '::warning::Ansible Galaxy returned HTTP 503; installing the same collection versions from pinned GitHub commits'
+            ansible-galaxy collection install --no-deps \
+              git+https://github.com/ansible-collections/ansible.posix.git,31376a3ee6bda4ff735ce43bf76e808a6593873f \
+              git+https://github.com/ansible-collections/community.general.git,127e59a2da44c36ee875f4c9b4381834dfc9f867
+          else
+            exit 1
+          fi
 
       - name: Check Packer Ansible playbook
         run: |
