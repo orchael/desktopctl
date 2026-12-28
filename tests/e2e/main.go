@@ -27,8 +27,10 @@ var scripts embed.FS
 
 type executor func(context.Context, string, []string, []byte) ([]byte, error)
 
-var runCommand executor = execute
-var resolveAMI = resolveSmokeAMI
+var (
+	runCommand executor = execute
+	resolveAMI          = resolveSmokeAMI
+)
 
 // Do not include captured stderr/stdout in errors: providers may print auth.
 func execute(ctx context.Context, program string, args []string, input []byte) ([]byte, error) {
@@ -87,6 +89,7 @@ func (c *cli) call(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	return c.exec(ctx, c.binary, args, nil)
 }
+
 func (c *cli) Workspace(ctx context.Context, name string) (store.Workspace, error) {
 	var w store.Workspace
 	b, e := c.call(ctx, "workspace", "status", name, "--env", c.state.Environment, "--json")
@@ -95,6 +98,7 @@ func (c *cli) Workspace(ctx context.Context, name string) (store.Workspace, erro
 	}
 	return w, e
 }
+
 func (c *cli) Desktop(ctx context.Context, id string) (store.Desktop, error) {
 	var d store.Desktop
 	b, e := c.call(ctx, "status", id, "--json")
@@ -103,16 +107,19 @@ func (c *cli) Desktop(ctx context.Context, id string) (store.Desktop, error) {
 	}
 	return d, e
 }
+
 func (c *cli) Terminate(ctx context.Context, id string) error {
 	logStage("terminate " + id)
 	_, e := c.call(ctx, "terminate", id, "--force")
 	return e
 }
+
 func (c *cli) DeleteWorkspace(ctx context.Context, name string) error {
 	logStage("delete workspace " + name)
 	_, e := c.call(ctx, "workspace", "delete", name, "--env", c.state.Environment)
 	return e
 }
+
 func logStage(stage string) {
 	fmt.Fprintf(os.Stderr, "e2e %s: %s\n", time.Now().UTC().Format(time.RFC3339), stage)
 }
@@ -238,7 +245,7 @@ func run(ctx context.Context, args []string) error {
 			*statePath = filepath.Join(dir, "state.json")
 		}
 		// Exclusive reservation prevents accidentally replacing another run's manifest.
-		f, e := os.OpenFile(*statePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		f, e := os.OpenFile(*statePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if e != nil {
 			return e
 		}

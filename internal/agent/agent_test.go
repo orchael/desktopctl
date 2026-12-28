@@ -25,17 +25,21 @@ type testBridge struct {
 func (s *testBridge) Health(context.Context, *bridgev1.HealthRequest) (*bridgev1.HealthResponse, error) {
 	return &bridgev1.HealthResponse{Status: "healthy", ServerVersion: "1.13.2"}, nil
 }
+
 func (s *testBridge) ListProviders(context.Context, *bridgev1.ListProvidersRequest) (*bridgev1.ListProvidersResponse, error) {
 	return &bridgev1.ListProvidersResponse{Providers: []*bridgev1.ProviderInfo{{Provider: "codex", Available: true}}}, nil
 }
+
 func (s *testBridge) StartSession(_ context.Context, r *bridgev1.StartSessionRequest) (*bridgev1.StartSessionResponse, error) {
 	s.started = r
 	return &bridgev1.StartSessionResponse{SessionId: "session-1", Status: bridgev1.SessionStatus_SESSION_STATUS_RUNNING}, nil
 }
+
 func (s *testBridge) StopSession(_ context.Context, r *bridgev1.StopSessionRequest) (*bridgev1.StopSessionResponse, error) {
 	s.stopped = r
 	return &bridgev1.StopSessionResponse{Status: bridgev1.SessionStatus_SESSION_STATUS_STOPPED}, nil
 }
+
 func (s *testBridge) ListSessions(context.Context, *bridgev1.ListSessionsRequest) (*bridgev1.ListSessionsResponse, error) {
 	return &bridgev1.ListSessionsResponse{Sessions: []*bridgev1.GetSessionResponse{{SessionId: "session-1", Provider: "codex", RepoPath: "/workspace/app", Status: bridgev1.SessionStatus_SESSION_STATUS_RUNNING}}}, nil
 }
@@ -90,7 +94,7 @@ func credentialArchive(t *testing.T, overrideName string) []byte {
 			name = overrideName
 		}
 		data := []byte("test credential")
-		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := w.Write(data); err != nil {
@@ -98,7 +102,7 @@ func credentialArchive(t *testing.T, overrideName string) []byte {
 		}
 	}
 	data := []byte("desktop.example.com\n")
-	if err := w.WriteHeader(&tar.Header{Name: "server.name", Mode: 0600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+	if err := w.WriteHeader(&tar.Header{Name: "server.name", Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.Write(data); err != nil {
@@ -118,7 +122,7 @@ func TestUnpackCredentialsRejectsUnexpectedEntriesAndKeepsKeysPrivate(t *testing
 	}
 	for _, local := range credentialFiles {
 		info, err := os.Stat(filepath.Join(dir, local))
-		if err != nil || info.Mode().Perm() != 0600 {
+		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("credential permissions for %s: %v, %v", local, info, err)
 		}
 	}
