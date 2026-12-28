@@ -95,7 +95,9 @@ cleanup. Cloud-init writes provider credentials to
 `~/.config/environment.d/desktop-secrets.conf` is not the provider credential
 file. Check whether the expected key names are present without displaying
 values, then inspect bridgectl service and provider errors locally. Check
-credential freshness as well as presence. The daily probe verifies Bridge
+credential freshness as well as presence. When both `agents.env` and
+`desktop-secrets.conf` contain a Claude token, the latter overrides the former
+for the Bridge service and the live probe. The daily probe verifies Bridge
 provider inventory and Codex and Claude session lifecycles, then challenges
 both providers through their noninteractive CLIs. Bridge's interactive
 `--no-tty` attach emits terminal control data and is not a reliable

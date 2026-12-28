@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -61,6 +62,29 @@ class DailyRemoteTest(unittest.TestCase):
             DAILY.bridge_provider_session("claude", Path("/workspace/desktopctl"))
         bridge.assert_called_once_with(["bridgectl", "session", "stop", session_id])
         process.terminate.assert_called_once()
+
+    def test_claude_attach_is_reaped_when_session_stop_fails(self):
+        session_id = "12345678-1234-1234-1234-123456789abc"
+        for failure in (RuntimeError("stop failed"), subprocess.TimeoutExpired("bridgectl", 45)):
+            with self.subTest(failure=type(failure).__name__):
+                process = mock.Mock()
+                with mock.patch.object(DAILY, "bridge_sessions", side_effect=[{}, {session_id: "attached"}]), \
+                     mock.patch.object(DAILY.subprocess, "Popen", return_value=process), \
+                     mock.patch.object(DAILY, "command", side_effect=failure):
+                    with self.assertRaises(type(failure)):
+                        DAILY.bridge_provider_session("claude", Path("/workspace/desktopctl"))
+                process.terminate.assert_called_once()
+                process.wait.assert_called_once_with(timeout=5)
+
+    def test_claude_credential_override_matches_bridge_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "agents.env"
+            override = Path(directory) / "desktop-secrets.conf"
+            base.write_text("CLAUDE_CODE_OAUTH_TOKEN='base'\n")
+            override.write_text("CLAUDE_CODE_OAUTH_TOKEN='override'\n")
+            with mock.patch.object(DAILY, "Path", side_effect=[base, override]):
+                env = DAILY.claude_environment()
+            self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "override")
 
     def test_pilot_reply_uses_matching_request_id(self):
         reader, writer = os.pipe()

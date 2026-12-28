@@ -132,14 +132,37 @@ def bridge_provider_session(provider, workspace):
             time.sleep(1)
         raise RuntimeError("Bridge provider session did not become ready")
     finally:
-        if created:
-            command(["bridgectl", "session", "stop", created])
-        process.terminate()
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+            if created:
+                command(["bridgectl", "session", "stop", created])
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def claude_environment():
+    env = os.environ.copy()
+    # systemd loads the Bridge base EnvironmentFile first, then the desktop
+    # secrets drop-in. Mirror that order so the live challenge uses the token
+    # that the Bridge service receives.
+    for path in (Path("/home/ubuntu/.config/bridgectl/agents.env"),
+                 Path("/home/ubuntu/.config/environment.d/desktop-secrets.conf")):
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            try:
+                fields = shlex.split(line, comments=True)
+            except ValueError as error:
+                raise RuntimeError("provider credential file is malformed") from error
+            if fields and fields[0].startswith("CLAUDE_CODE_OAUTH_TOKEN="):
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = fields[0].split("=", 1)[1]
+    if not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        raise RuntimeError("Claude credential is absent")
+    return env
 
 
 def provider_session(provider, workspace):
@@ -152,15 +175,7 @@ def provider_session(provider, workspace):
         args = ["/opt/bridgectl/node_modules/.bin/codex", "exec", "--skip-git-repo-check",
                 "-C", str(workspace), prompt]
     else:
-        for line in Path("/home/ubuntu/.config/bridgectl/agents.env").read_text().splitlines():
-            try:
-                fields = shlex.split(line, comments=True)
-            except ValueError as error:
-                raise RuntimeError("provider credential file is malformed") from error
-            if fields and fields[0].startswith("CLAUDE_CODE_OAUTH_TOKEN="):
-                env["CLAUDE_CODE_OAUTH_TOKEN"] = fields[0].split("=", 1)[1]
-        if not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
-            raise RuntimeError("Claude credential is absent")
+        env = claude_environment()
         args = ["/opt/bridgectl/node_modules/.bin/claude", "--print", prompt]
     result = subprocess.run(args, cwd=workspace, env=env, capture_output=True,
                             timeout=90, check=False)
