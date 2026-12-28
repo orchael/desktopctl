@@ -29,6 +29,21 @@ func smokeCheckoutVersion(ctx context.Context, execute executor) (string, string
 	return version.Version, "test version " + version.Version
 }
 
+func smokeCLIVersion(ctx context.Context, execute executor, binary string) (string, error) {
+	out, err := execute(ctx, binary, []string{"version"}, nil)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Fields(string(out))
+	if len(parts) != 2 || parts[0] != "desktopctl" {
+		return "", fmt.Errorf("unexpected desktopctl version output")
+	}
+	if _, err := version.Major(parts[1]); err != nil {
+		return "", fmt.Errorf("invalid desktopctl version output: %w", err)
+	}
+	return parts[1], nil
+}
+
 // resolveSmokeAMI searches images owned by the current account and the
 // configured publisher. It does not depend on the operator's active AMI pin.
 func resolveSmokeAMI(ctx context.Context, region, profile, configPath, requestedVersion string) (string, error) {

@@ -51,7 +51,9 @@ other build inputs fixed:
 
 ```bash
 stage=$(mktemp -d /tmp/desktopctl-ami-stage-XXXXXX)
+mkdir -p "$stage/internal"
 cp -a packer ansible "$stage/"
+cp -a internal/provision "$stage/internal/"
 sed -i '/^[[:space:]]*galaxy_file[[:space:]]*=/d; /^[[:space:]]*galaxy_force_install[[:space:]]*=/d' \
   "$stage/packer/ubuntu-desktop.pkr.hcl"
 ansible-galaxy collection install --no-deps -p /tmp/desktopctl-collections \
@@ -78,8 +80,10 @@ bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
   --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
 ```
 
-The state files record the scenario, checkout version, AMI ID, result, and
-fixture cleanup. A failed run retains its resources for diagnosis. After
+The state files record the scenario, clean checkout version, verified CLI
+version, AMI ID, result, release eligibility, and fixture cleanup. Promotion
+requires fresh runs: reusing a fixture clears its release eligibility because
+it may have been repaired after a failure. A failed run retains its resources for diagnosis. After
 inspection, clean up only that run with
 `bash scripts/e2e.sh --cli ./bin/desktopctl --cleanup /path/to/state.json`.
 Do not promote while either scenario fails or cleanup is incomplete.

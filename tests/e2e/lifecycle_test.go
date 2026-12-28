@@ -29,6 +29,7 @@ func (f *fakeCloud) Terminate(context.Context, string) error {
 	f.w.AttachedDesktopID = ""
 	return nil
 }
+
 func (f *fakeCloud) DeleteWorkspace(context.Context, string) error {
 	f.events = append(f.events, "delete-workspace")
 	return nil
@@ -39,6 +40,28 @@ func fixture(t *testing.T) (*state, *fakeCloud) {
 	s := &state{Version: 1, RunID: "0123456789abcdef", Name: "e2e-desktopctl-0123456789abcdef", Environment: "dev", Owner: "orchael", Repo: "orchael/desktopctl", AMIID: "ami-0123456789abcdef0", DesktopID: "d-test", WorkspaceID: "ws-test", AccessPointID: "fsap-test", WorkspaceCreated: true, DesktopCreated: true, Path: t.TempDir() + "/state.json"}
 	f := &fakeCloud{w: store.Workspace{WorkspaceID: s.WorkspaceID, WorkspaceName: s.Name, WorkspaceMode: "efs", Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}, EFSAccessPointID: s.AccessPointID, AttachedDesktopID: s.DesktopID}, d: store.Desktop{AMIID: s.AMIID, DesktopID: s.DesktopID, DesktopName: s.Name, WorkspaceName: s.Name, WorkspaceID: s.WorkspaceID, Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}}}
 	return s, f
+}
+
+func TestReusedFailedFixtureCannotBecomeReleaseEvidence(t *testing.T) {
+	s, _ := fixture(t)
+	s.Scenario = "daily-components"
+	s.TestVersion = "0.11.1"
+	s.CLIVersion = "0.11.1"
+	s.ReleaseEligible = true
+	s.Result = "failed"
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.disableReleaseEligibility(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadState(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ReleaseEligible {
+		t.Fatal("reused fixture remained eligible for release")
+	}
 }
 
 func TestLegacyStateCanStillBeCleanedUp(t *testing.T) {

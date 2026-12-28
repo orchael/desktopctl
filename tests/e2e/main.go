@@ -191,6 +191,13 @@ func run(ctx context.Context, args []string) error {
 			if checkoutVersion == "" || checkoutVersion != s.TestVersion {
 				return fmt.Errorf("release smoke reuse requires the same clean checkout version %s (found %s)", s.TestVersion, checkoutReason)
 			}
+			cliVersion, e := smokeCLIVersion(ctx, runCommand, *binary)
+			if e != nil || cliVersion != s.CLIVersion || cliVersion != checkoutVersion {
+				return fmt.Errorf("release smoke reuse requires CLI version %s", checkoutVersion)
+			}
+			if err := s.disableReleaseEligibility(); err != nil {
+				return err
+			}
 		}
 	} else {
 		if *repo == "" {
@@ -241,6 +248,13 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Snapshot cleanliness before a repository-local --state can make Git dirty.
 		checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
+		cliVersion := ""
+		if checkoutVersion != "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
+			cliVersion, err = smokeCLIVersion(ctx, runCommand, *binary)
+			if err != nil || cliVersion != checkoutVersion {
+				return fmt.Errorf("release smoke requires CLI version %s; rebuild --cli from this checkout", checkoutVersion)
+			}
+		}
 		var id [8]byte
 		if _, e = rand.Read(id[:]); e != nil {
 			return e
@@ -259,7 +273,7 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		f.Close()
-		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, ReleaseEligible: checkoutVersion != "" && *bridge == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle"), Path: *statePath, Result: "creating"}
+		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, CLIVersion: cliVersion, ReleaseEligible: checkoutVersion != "" && cliVersion == checkoutVersion && *bridge == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle"), Path: *statePath, Result: "creating"}
 		if err = s.save(); err != nil {
 			return err
 		}

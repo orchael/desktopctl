@@ -47,7 +47,8 @@ check_state() {
   local path=$1 scenario=$2
   jq -e --arg ami "$ami_id" --arg version "$version" --arg profile "$profile" \
     --arg region "$region" --arg scenario "$scenario" '
-    .scenario == $scenario and .test_version == $version and .release_eligible == true and .ami_id == $ami and
+    .scenario == $scenario and .test_version == $version and .cli_version == $version and
+    .release_eligible == true and .ami_id == $ami and
     .profile == $profile and .region == $region and .result == "passed" and
     .desktop_created == true and .desktop_terminated == true and
     .workspace_created == true and .workspace_deleted == true and
