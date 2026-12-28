@@ -84,6 +84,7 @@ func run(ctx *pulumi.Context) error {
 		marketType = "on-demand"
 	}
 	spotMaxPrice := cfg.Get("spotMaxPrice")
+	amiHibernationVerified := cfg.Get("amiHibernationVerified") == "true"
 	workspaceMode := cfg.Get("workspaceMode")
 	if workspaceMode == "" {
 		workspaceMode = "local"
@@ -129,9 +130,13 @@ func run(ctx *pulumi.Context) error {
 		return fmt.Errorf("userData is required: render cloud-init in the desktopctl CLI before updating the stack")
 	}
 
-	// NestedVirtualization=enabled is incompatible with hibernation. Spot desktops
-	// are also configured to stop on interruption, so keep hibernation disabled.
-	hibernation := !nestedVirtualization && marketType != "spot"
+	// Nested virtualization is incompatible with hibernation. For ordinary
+	// Spot desktops, also require an AMI that passed a live hibernation test.
+	hibernation := !nestedVirtualization
+	if marketType == "spot" && !nestedVirtualization {
+		// AWS requires Linux instances to have less than 150 GiB of RAM.
+		hibernation = amiHibernationVerified && instanceInfo.HibernationSupported && instanceInfo.MemorySize < 150*1024
+	}
 	securityGroupIDs := pulumi.StringArray{pulumi.String(sgID)}
 	if len(allowedPorts) > 0 {
 		subnet, err := ec2.LookupSubnet(ctx, &ec2.LookupSubnetArgs{Id: &subnetID})
@@ -220,8 +225,12 @@ func run(ctx *pulumi.Context) error {
 		instanceArgs.KeyName = pulumi.String(sshKeyName)
 	}
 	if marketType == "spot" {
+		interruptionBehavior := "stop"
+		if hibernation {
+			interruptionBehavior = "hibernate"
+		}
 		spotOptions := &ec2.InstanceInstanceMarketOptionsSpotOptionsArgs{
-			InstanceInterruptionBehavior: pulumi.String("stop"),
+			InstanceInterruptionBehavior: pulumi.String(interruptionBehavior),
 			SpotInstanceType:             pulumi.String("persistent"),
 		}
 		if spotMaxPrice != "" {

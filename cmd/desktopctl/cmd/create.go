@@ -67,6 +67,7 @@ var (
 	createWorkspaceName          string
 	createEnv                    string
 	createAMI                    string
+	createBridgePackageVersion   string
 	createVolumeSize             int
 	createSwapSize               int
 	createAVDs                   []string
@@ -124,6 +125,7 @@ func init() {
 	createCmd.Flags().StringVar(&createWorkspaceName, "workspace-name", "", "existing retained EFS workspace to mount at /workspace")
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
 	createCmd.Flags().StringVar(&createAMI, "ami", "", "override active AMI ID for this region (optional)")
+	createCmd.Flags().StringVar(&createBridgePackageVersion, "bridge-package-version", "", "exact bridgectl Debian package version when a selected AMI has no visible BridgeVersion tag")
 	createCmd.Flags().IntVar(&createVolumeSize, "volume-size", 0, "root EBS volume size in GiB (default: "+fmt.Sprintf("%d", config.DefaultVolumeSize)+" for normal desktops, "+fmt.Sprintf("%d", config.DefaultMobileVolumeSize)+" for mobile/AVD; overridden by desktop.volume_size in config)")
 	createCmd.Flags().IntVar(&createSwapSize, "swap-size", 0, "swap file size in GiB (default: min(instance memory, 16); 0 = auto; -1 = disable)")
 	createCmd.Flags().StringArrayVar(&createAVDs, "avd", nil, "Android Virtual Device to create at boot: name:image[:device] (repeatable; quote the value to protect semicolons, e.g. --avd 'flutter_dev:system-images;android-35;google_apis;x86_64:pixel_6')")
@@ -131,7 +133,7 @@ func init() {
 	createCmd.Flags().BoolVar(&createMobile, "mobile", false, "shorthand for Flutter/Android development: enables nested virtualization, sets instance type to "+config.DefaultMobileInstanceType+" (if not overridden in config), and creates a default AVD ("+config.DefaultMobileAVDName+") when no --avd flags are given")
 	createCmd.Flags().StringVar(&createInstanceType, "instance-type", "", "EC2 instance type (overrides config and --mobile default, e.g. m8i.xlarge, c7i.xlarge, m7i.large)")
 	createCmd.Flags().StringSliceVar(&createInstanceTypes, "instance-types", nil, "EC2 Spot instance types to consider (comma-separated; repeatable; default: "+strings.Join(config.DefaultSpotInstanceTypes, ",")+")")
-	createCmd.Flags().BoolVar(&createSpot, "spot", false, "launch the desktop as a persistent Spot instance that stops on interruption")
+	createCmd.Flags().BoolVar(&createSpot, "spot", false, "launch a persistent Spot instance that hibernates on interruption when supported, otherwise stops")
 	createCmd.Flags().StringVar(&createSpotMaxPrice, "spot-max-price", "", "maximum hourly Spot price in USD (requires --spot; default is AWS on-demand ceiling)")
 	createCmd.Flags().DurationVar(&createTimeout, "create-timeout", 5*time.Minute, "maximum time to wait for each infrastructure create attempt before cleaning up")
 	createCmd.Flags().BoolVar(&createTailscale, "tailscale", false, "attach the desktop to Tailscale using --tailscale-network or network.tailscale_network from config")
@@ -517,20 +519,22 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	if amiID == "" {
 		return fmt.Errorf("no AMI configured for region %s: set desktop.public_ami_owner, run `desktopctl ami build`, or supply --ami", cfg.AWS.Region)
 	}
-	if !createPreview {
-		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
+	awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
+	if err != nil {
+		return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
+	}
+	var amiInfo *awsx.AMIInfo
+	if executionLaunch {
+		amiInfo, err = awsx.DescribeAMI(ctx, awsCfg, amiID)
 		if err != nil {
-			return fmt.Errorf("load AWS config to check AMI %s: %w", amiID, err)
+			return err
 		}
-		if executionLaunch {
-			info, err := awsx.DescribeAMI(ctx, awsCfg, amiID)
-			if err != nil {
-				return err
-			}
-			if err := executionBinding.verifyAMI(info); err != nil {
-				return err
-			}
-		} else if err := requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI); err != nil {
+		if err := executionBinding.verifyAMI(amiInfo); err != nil {
+			return err
+		}
+	} else {
+		amiInfo, err = requireAvailableCreateAMI(ctx, awsCfg, amiID, cfg.AWS.Region, awsx.DescribeAMI)
+		if err != nil {
 			return err
 		}
 	}
@@ -585,7 +589,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(os.Stderr, "  Nested virtualization : enabled (KVM via NestedVirtualization=enabled)")
 	}
 	if marketType == store.MarketSpot {
-		fmt.Fprintln(os.Stderr, "  Spot market           : enabled (persistent, stop on interruption)")
+		fmt.Fprintln(os.Stderr, "  Spot market           : enabled (persistent, hibernate when supported; otherwise stop)")
 		if createSpotMaxPrice != "" {
 			fmt.Fprintf(os.Stderr, "  Spot max price        : %s\n", createSpotMaxPrice)
 		}
@@ -779,6 +783,15 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	bridgePackageVersion := strings.TrimPrefix(provision.BridgectlVersion, "v")
+	if !createBootstrapPackages {
+		bridgePackageVersion, err = bridgePackageVersionForAMI(amiInfo, executionBinding.BridgeVersion, createBridgePackageVersion)
+		if err != nil {
+			return err
+		}
+	} else if createBridgePackageVersion != "" {
+		bridgePackageVersion = strings.TrimPrefix(createBridgePackageVersion, "v")
+	}
 	bootCfg := &provision.BootstrapConfig{
 		DesktopID:                  desktopID,
 		Hostname:                   hostname,
@@ -807,7 +820,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		WorkspaceMode:              createWorkspaceMode,
 		WorkspaceName:              createWorkspaceName,
 		PackagesPreInstalled:       amiID != "" && !createBootstrapPackages,
-		BridgePackageVersion:       executionBinding.BridgeVersion,
+		BridgePackageVersion:       bridgePackageVersion,
 		NoDNS:                      createNoDNS,
 		SSHPublicKey:               sshPubKey,
 		GitUserName:                cfg.GitHub.GitUserName,
@@ -863,6 +876,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	)
 	stackCfg["dnsEnabled"] = fmt.Sprintf("%t", !createNoDNS)
 	stackCfg["allowPorts"] = allowedPorts
+	if createSpot {
+		stackCfg["amiHibernationVerified"] = fmt.Sprintf("%t", awsx.AMIHibernationVerified(amiInfo))
+	}
 	if executionLaunch {
 		executionBinding.tagConfig(stackCfg)
 	}
@@ -1166,19 +1182,33 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, region string, describe func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)) error {
+func requireAvailableCreateAMI(ctx context.Context, awsCfg aws.Config, amiID, region string, describe func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)) (*awsx.AMIInfo, error) {
 	info, err := describe(ctx, awsCfg, amiID)
 	if err != nil {
-		return fmt.Errorf("AMI %s cannot be used in %s: %w; check --ami or omit it to use the active AMI", amiID, region, err)
+		return nil, fmt.Errorf("AMI %s cannot be used in %s: %w; check --ami or omit it to use the active AMI", amiID, region, err)
 	}
 	if info == nil || info.State != string(ec2types.ImageStateAvailable) {
 		state := "unknown"
 		if info != nil {
 			state = info.State
 		}
-		return fmt.Errorf("AMI %s in %s is %s, expected available; check --ami or omit it to use the active AMI", amiID, region, state)
+		return nil, fmt.Errorf("AMI %s in %s is %s, expected available; check --ami or omit it to use the active AMI", amiID, region, state)
 	}
-	return nil
+	return info, nil
+}
+
+func bridgePackageVersionForAMI(info *awsx.AMIInfo, executionVersion, override string) (string, error) {
+	// A pre-baked AMI must keep its own package pin across later CLI upgrades.
+	if executionVersion != "" {
+		return executionVersion, nil
+	}
+	if override != "" {
+		return strings.TrimPrefix(override, "v"), nil
+	}
+	if version := strings.TrimPrefix(awsx.AMIMetadataTag(info, "BridgeVersion"), "v"); version != "" {
+		return version, nil
+	}
+	return "", fmt.Errorf("AMI has no visible BridgeVersion tag; supply the installed bridgectl package version with --bridge-package-version")
 }
 
 type createRepositoryAccess interface {

@@ -250,7 +250,8 @@ func statusAgentSecretPath(d *store.Desktop, configuredPath string) string {
 }
 
 func reconcileSpotDesktopState(ctx context.Context, s store.Store, d *store.Desktop) error {
-	if effectiveMarketType(d) != store.MarketSpot || d.InstanceID == "" || !shouldReconcileSpotState(d.State) {
+	if effectiveMarketType(d) != store.MarketSpot || d.InstanceID == "" || !shouldReconcileSpotState(d.State) ||
+		d.FailurePhase == "park" || d.FailurePhase == "unpark" {
 		return nil
 	}
 	region := d.Region

@@ -288,7 +288,7 @@ When a new `bridgectl` package is published:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y --allow-downgrades bridgectl=1.8.0
+sudo apt-get install -y bridgectl=1.13.2
 sudo env INSTALL_DIR=/opt/bridgectl /usr/lib/bridgectl/install-provider-runtime
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user daemon-reload
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user restart bridgectl
@@ -349,7 +349,7 @@ Bridgectl sessions run the Codex copy under `/opt/bridgectl/node_modules`. The A
 desktopctl bridge doctor
 =========================
 
-[OK]   Package version: bridgectl 1.8.0
+[OK]   Package version: bridgectl 1.13.2
 [OK]   Service state: active
 [OK]   Port 9445: bound to 127.0.0.1
 [OK]   Node.js: v24.2.0
@@ -455,3 +455,32 @@ Known remote `bridgectl` clients can be preloaded at provisioning time. Configur
 - `step_ca.clients` or `auth.jwt_public_keys` — JWT (Ed25519) to authorize RPCs
 
 See [service.md — Security](service.md) for the full mTLS + JWT configuration reference.
+
+## Spot interruption hibernation
+
+`create --spot` uses a persistent Spot request. For AMIs tagged
+`HibernationVerified=true` and instance types reporting hibernation support,
+with nested virtualization disabled, the desktop stack
+configures native AWS `hibernate` interruption behavior. Unsupported types, Linux instances with 150 GiB RAM or more, and
+nested-virtualization desktops use `stop`, preserving disk but losing RAM.
+Freshly baked and untagged AMIs use `stop` until a live stop/start test proves
+process preservation and the operator marks both the owner tag and the shared
+tag verified on each AMI:
+
+```bash
+aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true Key=ec2:SharedTag/HibernationVerified,Value=true
+```
+
+Setting only `HibernationVerified=true` leaves a newly built image unverified
+because the shared tag remains `false` and takes precedence. Sufficient
+encrypted root storage remains a prerequisite.
+
+AWS handles hibernation without a desktop listener and controls automatic resume
+following reclamation. Only AWS can resume an AWS-interrupted instance. User
+hibernation through `stop` retains user-controlled `start`, subject to capacity.
+After AWS resumes, use `start` to refresh public DNS if necessary. Existing Spot
+instances need deliberate recreation to enable launch-time hibernation; review
+replacement previews and preserve workspace data first.
+
+Manual `stop` checks EC2's actual hibernation configuration, so existing Spot
+instances without hibernation and unsupported new instances power-stop safely.

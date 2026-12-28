@@ -24,6 +24,33 @@ func parkedFixture() (*store.Desktop, *store.Workspace) {
 	return d, w
 }
 
+func TestSuccessfulUnparkClearsPreviousInstanceStopMetadata(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewInMemoryStore()
+	d, _ := parkedFixture()
+	d.State = store.StateFailed
+	d.FailurePhase = "unpark"
+	d.FailureMsg = "bootstrap failed"
+	d.StopReason = store.StopReasonUserRequest
+	d.StoppedAt = "2026-12-28T00:00:00Z"
+	d.InstanceID = "i-old"
+	if err := s.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := completeUnparkWithPrepare(ctx, s, d, nil,
+		func() (map[string]string, error) { return map[string]string{"instanceId": "i-new"}, nil },
+		func(*store.Desktop) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.Get(ctx, d.DesktopID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.State != store.StateReady || ready.FailurePhase != "" || ready.StopReason != "" || ready.StoppedAt != "" {
+		t.Fatalf("successful replacement retained previous instance stop metadata: %+v", ready)
+	}
+}
+
 func TestParkedDesktopAppearsInListAndStatus(t *testing.T) {
 	d, _ := parkedFixture()
 	d.State = store.StateParked
@@ -309,6 +336,42 @@ func TestRestoreRegeneratesCurrentSecretPaths(t *testing.T) {
 	}
 	if strings.Contains(string(decoded), "/secrets/agents") {
 		t.Fatal("removed agent secret was restored")
+	}
+}
+
+func TestRestoreKeepsPreinstalledBridgeVersionFromSavedUserData(t *testing.T) {
+	d, _ := parkedFixture()
+	boot := &provision.BootstrapConfig{
+		DesktopID: d.DesktopID, GitHubOwner: "orchael", WorkspaceMode: workspaceModeEFS,
+		WorkspaceName: d.WorkspaceName, EFSFileSystemID: "fs-1", EFSAccessPointID: "fsap-1",
+		WorkspacePath: "/workspace", PackagesPreInstalled: true, BridgePackageVersion: "1.8.0",
+	}
+	oldUserData, err := provision.RenderCloudInit(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := gzipBase64UserData(oldUserData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot.BridgePackageVersion = "" // Version 1 records created before the pin was saved.
+	raw, err := json.Marshal(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{
+		"amiId": "ami-original", "workspaceEFSAccessPointId": "fsap-1", "userDataBase64": encoded,
+	}}
+	config, err := restoreStackConfig(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := decodedUserData(config["userDataBase64"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(restored, `EXPECTED_BRIDGE_VERSION="1.8.0"`) || strings.Contains(restored, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+		t.Fatal("restore changed the package expectation for the saved AMI")
 	}
 }
 

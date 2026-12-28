@@ -22,17 +22,18 @@ func TestCreateCLIArgsUsesOperatorLifecycleFlags(t *testing.T) {
 	args, err := createCLIArgs(&CreateDesktopRequest{
 		Owner: "orchael", Name: "work", Repos: []string{"orchael/desktopctl"},
 		InstanceType: "m7i.xlarge", MarketType: "spot", SpotMaxPrice: "0.50",
+		BridgePackageVersion: "1.8.0",
 	}, "dev")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(args, " ")
-	for _, flag := range []string{"--github-owner orchael", "--name work", "--repo orchael/desktopctl", "--instance-type m7i.xlarge", "--spot --spot-max-price 0.50"} {
+	for _, flag := range []string{"--github-owner orchael", "--name work", "--repo orchael/desktopctl", "--instance-type m7i.xlarge", "--spot --spot-max-price 0.50", "--bridge-package-version 1.8.0"} {
 		if !strings.Contains(got, flag) {
 			t.Errorf("args %q missing %q", got, flag)
 		}
 	}
-	for _, req := range []CreateDesktopRequest{{}, {Owner: "x", Environment: "prod"}, {Owner: "x", UserDataBase64: "secret"}} {
+	for _, req := range []CreateDesktopRequest{{}, {Owner: "x", Environment: "prod"}, {Owner: "x", UserDataBase64: "secret"}, {Owner: "x", BridgePackageVersion: "1.8.0; rm -rf /"}, {Owner: "x", BridgePackageVersion: " v1.8.0"}} {
 		if _, err := createCLIArgs(&req, "dev"); err == nil {
 			t.Errorf("accepted invalid request: %+v", req)
 		}

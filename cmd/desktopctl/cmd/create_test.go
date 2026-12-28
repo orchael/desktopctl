@@ -104,7 +104,7 @@ func TestRequireAvailableCreateAMI(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
-			err := requireAvailableCreateAMI(context.Background(), aws.Config{Region: region}, amiID, region,
+			info, err := requireAvailableCreateAMI(context.Background(), aws.Config{Region: region}, amiID, region,
 				func(_ context.Context, cfg aws.Config, gotID string) (*awsx.AMIInfo, error) {
 					called = true
 					if cfg.Region != region || gotID != amiID {
@@ -119,12 +119,38 @@ func TestRequireAvailableCreateAMI(t *testing.T) {
 				if err != nil {
 					t.Fatalf("available AMI rejected: %v", err)
 				}
+				if info != tc.info {
+					t.Fatal("available AMI metadata was not returned")
+				}
 				return
+			}
+			if info != nil {
+				t.Fatal("unavailable AMI returned metadata")
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), amiID) || !strings.Contains(err.Error(), region) {
 				t.Fatalf("error = %v, want AMI, region, and %q", err, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestBridgePackageVersionForAMI(t *testing.T) {
+	oldImage := &awsx.AMIInfo{Tags: map[string]string{"BridgeVersion": "v1.8.0"}}
+	if got, err := bridgePackageVersionForAMI(oldImage, "", ""); err != nil || got != "1.8.0" {
+		t.Fatalf("old AMI version = %q, want 1.8.0", got)
+	}
+	sharedImage := &awsx.AMIInfo{Tags: map[string]string{"ec2:SharedTag/BridgeVersion": "v1.9.0"}}
+	if got, err := bridgePackageVersionForAMI(sharedImage, "", ""); err != nil || got != "1.9.0" {
+		t.Fatalf("shared AMI version = %q, err = %v; want 1.9.0", got, err)
+	}
+	if got, err := bridgePackageVersionForAMI(oldImage, "1.13.2", ""); err != nil || got != "1.13.2" {
+		t.Fatalf("execution binding version = %q, want 1.13.2", got)
+	}
+	if got, err := bridgePackageVersionForAMI(nil, "", "v1.7.0"); err != nil || got != "1.7.0" {
+		t.Fatalf("explicit version = %q, err = %v; want 1.7.0", got, err)
+	}
+	if _, err := bridgePackageVersionForAMI(nil, "", ""); err == nil || !strings.Contains(err.Error(), "--bridge-package-version") {
+		t.Fatalf("missing AMI metadata error = %v, want actionable override", err)
 	}
 }
 

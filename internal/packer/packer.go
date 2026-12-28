@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -238,9 +239,9 @@ func Run(ctx context.Context, packerDir string, varsFile string, region string, 
 	if subnetID != "" {
 		args = append(args, "-var", "subnet_id="+subnetID)
 	}
-	if public {
-		args = append(args, "-var", "ami_public=true")
-	}
+	// Override the vars file even for private builds. The CLI publishes only
+	// after it has verified shared metadata on every regional image.
+	args = append(args, "-var", "ami_public="+strconv.FormatBool(public))
 	// Override both variables even for standard builds so a vars file cannot
 	// put an execution image on the ordinary active-AMI path.
 	args = append(args, "-var", "execution_binary="+candidate.BinaryPath,

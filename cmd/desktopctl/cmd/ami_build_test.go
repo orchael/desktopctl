@@ -3,12 +3,15 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/orchael/desktopctl/internal/awsx"
 	"github.com/orchael/desktopctl/internal/config"
 	"github.com/orchael/desktopctl/internal/packer"
 	"github.com/orchael/desktopctl/internal/store"
@@ -35,6 +38,46 @@ func TestPublicAMIBuildSkipsStoreAndConfig(t *testing.T) {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("public build output missing %q: %s", want, output.String())
 		}
+	}
+}
+
+func TestFinalizeAMIVisibility(t *testing.T) {
+	ctx := context.Background()
+	regions := []string{"us-east-1", "us-west-2"}
+	ids := map[string]string{"us-east-1": "ami-one", "us-west-2": "ami-two"}
+	tests := []struct {
+		name    string
+		public  bool
+		tagErr  error
+		want    string
+		wantErr bool
+	}{
+		{name: "private", want: "tag"},
+		{name: "public", public: true, want: "tag,publish"},
+		{name: "tag failure leaves public images private", public: true, tagErr: errors.New("tag failed"), want: "tag", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			tag := func(_ context.Context, gotRegions []string, gotIDs map[string]string) error {
+				if !reflect.DeepEqual(gotRegions, regions) || !reflect.DeepEqual(gotIDs, ids) {
+					t.Fatal("tag received unexpected regions or AMI IDs")
+				}
+				calls = append(calls, "tag")
+				return tt.tagErr
+			}
+			publish := func(_ context.Context, gotRegions []string, gotIDs map[string]string) error {
+				if !reflect.DeepEqual(gotRegions, regions) || !reflect.DeepEqual(gotIDs, ids) {
+					t.Fatal("publish received unexpected regions or AMI IDs")
+				}
+				calls = append(calls, "publish")
+				return nil
+			}
+			err := finalizeAMIVisibility(ctx, regions, ids, tt.public, tag, publish)
+			if (err != nil) != tt.wantErr || strings.Join(calls, ",") != tt.want {
+				t.Fatalf("calls=%v err=%v; want calls=%s error=%v", calls, err, tt.want, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -84,6 +127,9 @@ func TestNovncVersionFromAMIName(t *testing.T) {
 	}{
 		{"novnc-desktop-ubuntu-24.04-elementary-20260525-005909", "20260525-005909"},
 		{"novnc-desktop-ubuntu-24.04-elementary-20260101-120000", "20260101-120000"},
+		{"novnc-desktop-ubuntu-22.04-elementary-20261227-160536", "20261227-160536"},
+		{"novnc-desktop-ubuntu-22.04-hibernate-test-elementary-20261227-160536", "20261227-160536"},
+		{"novnc-desktop-ubuntu-22.04-hibernate-test-openbox-20261227-160536", ""},
 		{"some-other-ami-name", ""},
 		{"", ""},
 		{novncAMINamePrefix, ""},
@@ -135,6 +181,47 @@ func TestSelectedRegionAMIs(t *testing.T) {
 	}
 	if _, err := selectedRegionAMIs(manifest, []string{"us-east-1", "ca-central-1"}); err == nil || !strings.Contains(err.Error(), "ca-central-1") {
 		t.Fatalf("missing copy should fail with region context: %v", err)
+	}
+}
+
+func TestSharedAMITagInputTargetsOnlyImage(t *testing.T) {
+	const amiID = "ami-built"
+	info := &awsx.AMIInfo{ID: amiID, Tags: map[string]string{
+		"BridgeVersion": "v1.13.2", "HibernationVerified": "false",
+	}}
+	input, err := sharedAMITagInput(amiID, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(input.Resources, []string{amiID}) {
+		t.Fatalf("tagged resources = %v, want only %s", input.Resources, amiID)
+	}
+	got := map[string]string{}
+	for _, tag := range input.Tags {
+		got[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+	}
+	want := map[string]string{
+		"ec2:SharedTag/BridgeVersion":       "v1.13.2",
+		"ec2:SharedTag/HibernationVerified": "false",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("shared tags = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+		info *awsx.AMIInfo
+	}{
+		{name: "different image", id: "ami-other", info: info},
+		{name: "missing image", id: amiID},
+		{name: "missing version", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"HibernationVerified": "false"}}},
+		{name: "verified before testing", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"BridgeVersion": "v1.13.2", "HibernationVerified": "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := sharedAMITagInput(tc.id, tc.info); err == nil {
+				t.Fatal("invalid AMI metadata was accepted")
+			}
+		})
 	}
 }
 

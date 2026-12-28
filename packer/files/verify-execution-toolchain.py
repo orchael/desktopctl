@@ -17,8 +17,11 @@ def require(condition, reason):
 def verify_identity(path, module, digest, revision, run):
     require(re.fullmatch(r"[0-9a-f]{64}", digest), "missing reviewed binary digest")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "missing reviewed source revision")
+    actual_digest = hashlib.sha256()
     with path.open("rb") as artifact:
-        require(hashlib.file_digest(artifact, "sha256").hexdigest() == digest, "binary digest mismatch")
+        for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+            actual_digest.update(chunk)
+    require(actual_digest.hexdigest() == digest, "binary digest mismatch")
     metadata = run("/usr/local/go/bin/go", "version", "-m", str(path))
     rows = [line.strip().split("\t", 1) for line in metadata.splitlines()[1:]]
     fields = [value for name, value in rows if name == "path"] if all(len(row) == 2 for row in rows) else []

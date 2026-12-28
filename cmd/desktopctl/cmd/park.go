@@ -573,6 +573,7 @@ func completeUnparkWithPrepare(ctx context.Context, s store.Store, original *sto
 	}
 	d.State, d.Readiness, d.UnparkOperationToken = store.StateReady, "restored and checked", ""
 	d.FailurePhase, d.FailureMsg = "", ""
+	d.StopReason, d.StoppedAt = "", ""
 	return s.Update(ctx, d)
 }
 
@@ -665,6 +666,13 @@ func renderRestoreStackConfig(d *store.Desktop, bridgeOverride *string, retryNon
 	if boot.DesktopID != d.DesktopID || boot.WorkspaceMode != workspaceModeEFS || boot.WorkspaceName != d.WorkspaceName || boot.EFSAccessPointID != d.RestoreSpec.Config["workspaceEFSAccessPointId"] {
 		return nil, fmt.Errorf("saved bootstrap settings do not match desktop %s", d.DesktopID)
 	}
+	if boot.PackagesPreInstalled && boot.BridgePackageVersion == "" {
+		version, err := savedBridgePackageVersion(d.RestoreSpec.Config["userDataBase64"])
+		if err != nil {
+			return nil, fmt.Errorf("recover bridgectl version for desktop %s: %w", d.DesktopID, err)
+		}
+		boot.BridgePackageVersion = version
+	}
 	if bridgeOverride != nil {
 		boot.BridgeEnrollmentSecretPath = *bridgeOverride
 	}
@@ -696,6 +704,29 @@ func renderRestoreStackConfig(d *store.Desktop, bridgeOverride *string, retryNon
 	}
 	config["userDataBase64"] = compressed
 	return applyRestoreRetry(config, retryNonce)
+}
+
+func savedBridgePackageVersion(encoded string) (string, error) {
+	cloud, err := decodedUserData(encoded)
+	if err != nil {
+		return "", err
+	}
+	const prefix = `EXPECTED_BRIDGE_VERSION="`
+	version := ""
+	for _, line := range strings.Split(cloud, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, `"`) {
+			continue
+		}
+		if version != "" {
+			return "", fmt.Errorf("saved user data has multiple bridgectl version expectations")
+		}
+		version = strings.TrimSuffix(strings.TrimPrefix(line, prefix), `"`)
+	}
+	if version == "" {
+		return "", fmt.Errorf("saved user data has no bridgectl version expectation")
+	}
+	return version, nil
 }
 
 func applyRestoreRetry(config pulumi.StackConfig, retryNonce string) (pulumi.StackConfig, error) {

@@ -32,7 +32,7 @@ var runnerAgentContextScript string
 
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
-	BridgectlVersion      = "v1.8.0"
+	BridgectlVersion      = "v1.13.2"
 	DefaultNoVNCHTTPPort  = 8080
 	DefaultNoVNCHTTPSPort = 8443
 )
@@ -185,11 +185,30 @@ packages:
   - awscli
   - certbot
   - python3-certbot-dns-route53
+  - python3-tomli
   - ansible
   - gh
 {{- end}}
 
 runcmd:
+  # --- provide Python 3.11 tomllib API on Ubuntu 22.04 ---
+  - |
+    if ! /usr/bin/python3 -c 'import tomllib' >/dev/null 2>&1; then
+      /usr/bin/python3 - <<'PY'
+    import pathlib
+    import sys
+    import tomli
+
+    local_packages = pathlib.Path(
+        f'/usr/local/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages'
+    )
+    local_packages.mkdir(parents=True, exist_ok=True)
+    (local_packages / 'tomllib.py').write_text(
+        'from tomli import TOMLDecodeError, load, loads\n', encoding='utf-8'
+    )
+    PY
+    fi
+
   # --- bootstrap timing helper ---
   - |
     mkdir -p /opt/desktopctl
@@ -334,6 +353,10 @@ runcmd:
     ARCH=$(dpkg --print-architecture)
     . /etc/os-release
     UBUNTU_CODENAME="${VERSION_CODENAME:-noble}"
+    # bridgectl publishes a Noble suite with a Jammy-compatible package.
+    if [ "$UBUNTU_CODENAME" = "jammy" ]; then
+      UBUNTU_CODENAME=noble
+    fi
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/bridgectl.gpg] https://orchael.github.io/bridgectl/apt %s main\n' \
       "$ARCH" "$UBUNTU_CODENAME" > /etc/apt/sources.list.d/bridgectl.list
     /opt/desktopctl/apt-with-lock apt-get update

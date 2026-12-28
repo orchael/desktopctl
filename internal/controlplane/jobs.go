@@ -23,6 +23,8 @@ var (
 	ErrIdempotencyConflict = errors.New("create request key was already used with different details")
 )
 
+var browserBridgePackageVersion = regexp.MustCompile(`^v?[0-9][0-9A-Za-z.+~:-]{0,127}$`)
+
 type JobRunner interface {
 	Run(context.Context, ...string) error
 }
@@ -267,6 +269,12 @@ func createCLIArgs(req *CreateDesktopRequest, environment string) ([]string, err
 	}
 	if req.AMIID != "" {
 		args = append(args, "--ami", req.AMIID)
+	}
+	if req.BridgePackageVersion != "" {
+		if !browserBridgePackageVersion.MatchString(req.BridgePackageVersion) {
+			return nil, errors.New("invalid bridgectl package version")
+		}
+		args = append(args, "--bridge-package-version", req.BridgePackageVersion)
 	}
 	if req.InstanceType != "" {
 		args = append(args, "--instance-type", req.InstanceType)

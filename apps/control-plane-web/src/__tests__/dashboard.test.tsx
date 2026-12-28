@@ -84,6 +84,10 @@ it('retries a lost create response with the same request key', async () => {
   fireEvent.change(screen.getByRole('textbox', { name: 'GitHub owner' }), {
     target: { value: 'orchael' }
   });
+  fireEvent.change(
+    screen.getByRole('textbox', { name: /Bridgectl package version for an older AMI/i }),
+    { target: { value: '1.8.0' } }
+  );
   fireEvent.click(screen.getByRole('button', { name: /^Create$/ }));
   const retry = await screen.findByRole('button', { name: 'Retry create request' });
   expect(localStorage.getItem('desktopctl-companion-create-request')).toContain(key);
@@ -97,6 +101,8 @@ it('retries a lost create response with the same request key', async () => {
   expect(submissions).toHaveLength(2);
   expect(submissions[0][1].headers['X-Idempotency-Key']).toBe(key);
   expect(submissions[1][1].headers['X-Idempotency-Key']).toBe(key);
+  expect(JSON.parse(submissions[0][1].body)).toMatchObject({ bridge_package_version: '1.8.0' });
+  expect(submissions[1][1].body).toBe(submissions[0][1].body);
 });
 
 it('selects a fleet row in the summary card and links to the full details page', async () => {

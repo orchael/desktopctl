@@ -590,7 +590,7 @@ The CLI looks for `packer/variables.pkrvars.hcl` by default (override with `--va
 ```hcl
 # packer/variables.pkrvars.hcl
 aws_region              = "us-east-2"   # dev region; use us-east-1 for prod, us-west-2 for test
-bridgectl_version       = "v1.8.0"
+bridgectl_version       = "v1.13.2"
 ballast_version         = "v6.0.0"
 ballast_sha256          = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version           = "v2.2.4"
@@ -603,7 +603,7 @@ go_version              = "1.26.0"
 uv_version              = "0.12.3"
 ```
 
-Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.8.0`). Rebuild the CLI and the AMI together when changing this pin: pre-baked desktops report a provisioning error if the installed package differs from the CLI's expectation. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
+Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.13.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. In the companion app create form, enter the same value in **Bridgectl package version for an older AMI**. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
 
 The AMI also bakes Playwright `1.63.0` and its matching Chromium and headless browser into `/opt/desktopctl/playwright-browsers`. `PLAYWRIGHT_BROWSERS_PATH` is set for desktop logins and systemd services; project tests still use their own `@playwright/test` dependency. To reuse the baked browser without downloads, pin the project to the same Playwright version and run its normal test command. A different Playwright version may require a different browser revision; install that revision into a project-specific path or update the AMI pin and rebuild. The Packer bake launches headless Chromium as `ubuntu`, and a fresh desktop should be checked with a minimal project-local test using `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and network access disabled. Existing desktops need replacement with the new AMI. GitHub-hosted CI continues installing Chromium separately.
 
@@ -806,6 +806,44 @@ desktopctl create --repo myorg/my-app --no-npm-github-scopes
 - Prints the Pulumi stack name to run next: `cd infra/pulumi/desktop && pulumi stack select <stack> && pulumi up`
 - Cloud-init installs tools, retrieves GitHub PAT from AWS Secrets Manager/SSM, and clones repos under `/workspace`
 
+#### Native Spot hibernation
+
+Use the existing Spot flag with a verified desktop AMI supplied by `--ami` or
+configured as the active AMI:
+
+```bash
+desktopctl create --spot --instance-type m6i.xlarge --repo myorg/my-app
+```
+
+The stack requires `ec2:SharedTag/HibernationVerified=true` on the AMI
+(or the ordinary `HibernationVerified=true` tag in the owning account) and checks AWS's
+instance-type hibernation capability. Compatible Spot
+instances launch with hibernation enabled and a persistent Spot request whose
+interruption behavior is `hibernate`. AWS saves RAM to the encrypted root EBS
+volume when reclaiming capacity; no shutdown listener or CLI invocation is
+required. Unsupported instance types, Linux instances with 150 GiB RAM or more, and nested-virtualization desktops retain
+`stop` interruption behavior, which preserves EBS but loses running processes.
+Freshly baked and untagged AMIs use `stop` until an operator verifies a live
+stop/start cycle preserves a running process, then sets both AMI tags to `true`.
+The root volume must have enough free space for RAM plus normal desktop usage.
+Capability lookup failures abort provisioning.
+
+AWS controls resumption after an AWS-initiated interruption. Only AWS can resume
+that instance when matching Spot capacity returns. A desktop hibernated by the
+user through `stop` can be resumed with `start`, subject to Spot capacity. Run
+`status` to reconcile fleet state and `start` after AWS has resumed the instance
+to refresh DNS if its public IP changed. Resumption preserves the EC2 instance
+identity; it does not launch a replacement desktop. Network connections may need
+to reconnect even though local processes survive.
+
+This applies to newly created desktops. Existing Spot desktops were launched
+without hibernation; recreate them deliberately to opt in. Review Pulumi previews:
+changing launch-time hibernation settings on an existing stack can replace its
+instance and delete its local root workspace. Retain work before replacement.
+
+See [AWS interruption behavior](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/interruption-behavior.html)
+and [Spot hibernation and resume restrictions](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-hibernate-overview.html).
+
 ### 6. Inspect fleet
 
 ```bash
@@ -1005,7 +1043,9 @@ desktopctl stop d-a1b2c3d4    # hibernates when configured; otherwise power-stop
 desktopctl start d-a1b2c3d4
 ```
 
-For a standard on-demand desktop configured for hibernation, `stop` writes RAM to the encrypted root EBS volume. `start` resumes its running processes, typically in 30–60 seconds. Spot and nested-virtualization desktops are not configured for hibernation: `stop` powers them off, retaining EBS files but losing RAM and running processes. Starting one of these desktops performs a fresh boot and requires Spot capacity when applicable.
+`stop` checks the live EC2 hibernation configuration. When enabled, it writes RAM to the encrypted root EBS volume; `start` resumes running processes, typically in 30–60 seconds. Instances without hibernation configured power-stop, retaining EBS files but losing RAM and running processes. Spot instances require available capacity to start, and only AWS can resume a Spot instance it hibernated after an interruption.
+
+If an `unpark` bootstrap fails after EC2 launches the instance, `stop` can still stop that instance. The desktop record remains `failed` with its original unpark error so `unpark` can retry the restore; `status` shows when the instance was stopped.
 
 For an EFS-backed desktop that will be idle longer, preview with
 `desktopctl park <id> --dry-run`, then run `desktopctl park <id>` and later

@@ -766,7 +766,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 
 func TestBridgectlReleasePin(t *testing.T) {
 	// AUTH-5: image builds and boot-time validation must target the same release.
-	const want = "v1.8.0"
+	const want = "v1.13.2"
 	if BridgectlVersion != want {
 		t.Errorf("CLI bridge pin = %q, want %q", BridgectlVersion, want)
 	}
@@ -786,8 +786,8 @@ func TestBridgectlReleasePin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.8.0"`) {
-			t.Errorf("cloud-init must require package 1.8.0 (preinstalled=%v)", preinstalled)
+		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+			t.Errorf("cloud-init must require package 1.13.2 (preinstalled=%v)", preinstalled)
 		}
 	}
 }
@@ -1280,6 +1280,9 @@ func TestRenderCloudInit_packagesNotPreInstalled(t *testing.T) {
 	if !strings.Contains(out, "packages:") {
 		t.Error("packages: block should be present when PackagesPreInstalled is false")
 	}
+	if !strings.Contains(out, "  - python3-tomli\n") {
+		t.Error("Jammy package bootstrap must install the tomllib fallback dependency")
+	}
 	if !strings.Contains(out, "package_update:") {
 		t.Error("package_update should be present when PackagesPreInstalled is false")
 	}
@@ -1522,6 +1525,20 @@ func TestRenderCloudInit_agentProfile(t *testing.T) {
 	}
 	if strings.Contains(block, "github_token") || strings.Contains(block, "ssh_private_key") {
 		t.Error("profile install block must not embed credentials")
+	}
+}
+
+func TestRenderCloudInit_tomllibShimWithoutProfile(t *testing.T) {
+	for _, preinstalled := range []bool{false, true} {
+		out, err := RenderCloudInit(&BootstrapConfig{DesktopID: "d-jammy", PackagesPreInstalled: preinstalled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shim := strings.Index(out, "if ! /usr/bin/python3 -c 'import tomllib'")
+		codex := strings.Index(out, "/opt/desktopctl/codex_home_config.py")
+		if shim < 0 || codex <= shim || !strings.Contains(out, "from tomli import TOMLDecodeError, load, loads") {
+			t.Fatalf("preinstalled=%v: tomllib shim must be installed before Python configuration helpers", preinstalled)
+		}
 	}
 }
 

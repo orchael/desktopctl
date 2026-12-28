@@ -47,15 +47,20 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 		if err := requireStaleLifecycle(d, "stop", 30*time.Minute, time.Now()); err != nil {
 			return err
 		}
-	} else if !(d.State == store.StateFailed && d.FailurePhase == "stop" && stopRetry) && d.State != store.StateReady && d.State != store.StateUnhealthy {
+	} else if !canStopDesktop(d, stopRetry) {
 		return fmt.Errorf("desktop %q is %s; stop requires a running desktop", id, d.State)
 	}
+	failedUnpark := isFailedUnparkStop(d, stopRetry)
 
 	if d.InstanceID == "" {
 		return fmt.Errorf("desktop %q has no instance ID — it may not be fully provisioned", id)
 	}
 
-	awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
+	region := d.Region
+	if region == "" {
+		region = cfg.AWS.Region
+	}
+	awsCfg, err := awsx.LoadConfig(ctx, region, cfg.AWS.Profile)
 	if err != nil {
 		return fmt.Errorf("AWS config: %w", err)
 	}
@@ -65,7 +70,11 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	}
 	defer func() {
 		if retErr != nil {
-			_ = recordLifecycleFailure(ctx, s, id, token, "stop", retErr.Error())
+			if failedUnpark {
+				_ = completeFailedUnparkStop(ctx, s, id, token, false)
+			} else {
+				_ = recordLifecycleFailure(ctx, s, id, token, "stop", retErr.Error())
+			}
 		}
 	}()
 
@@ -73,7 +82,7 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
-	hibernate := desktop.ShouldHibernate(d)
+	hibernate := desktop.ShouldHibernate(d, status.HibernationConfigured)
 	if status.State == "stopping" {
 		if err := ec2.NewInstanceStoppedWaiter(ec2.NewFromConfig(awsCfg)).Wait(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{d.InstanceID}}, 10*time.Minute); err != nil {
 			return fmt.Errorf("wait for interrupted stop: %w", err)
@@ -91,13 +100,50 @@ func runStop(cmd *cobra.Command, args []string) (retErr error) {
 	} else if status.State != "stopped" {
 		return fmt.Errorf("cannot stop desktop %s while instance is %s", id, status.State)
 	}
-	if err := completeLifecycle(ctx, s, id, token, store.StateStopping, store.StateStopped, "", store.StopReasonUserRequest); err != nil {
-		return err
+	if failedUnpark {
+		if err := completeFailedUnparkStop(ctx, s, id, token, true); err != nil {
+			return err
+		}
+	} else {
+		if err := completeLifecycle(ctx, s, id, token, store.StateStopping, store.StateStopped, "", store.StopReasonUserRequest); err != nil {
+			return err
+		}
 	}
 	if hibernate {
 		fmt.Printf("Desktop %s hibernated.\n", id)
 	} else {
 		fmt.Printf("Desktop %s stopped.\n", id)
 	}
+	if failedUnpark {
+		fmt.Printf("Desktop %s remains failed so its unpark error can be diagnosed or retried.\n", id)
+	}
 	return nil
+}
+
+func canStopDesktop(d *store.Desktop, retry bool) bool {
+	return d.State == store.StateReady || d.State == store.StateUnhealthy ||
+		(d.State == store.StateFailed && (d.FailurePhase == "unpark" || d.FailurePhase == "stop" && retry))
+}
+
+func isFailedUnparkStop(d *store.Desktop, retry bool) bool {
+	return d.FailurePhase == "unpark" &&
+		(d.State == store.StateFailed || d.State == store.StateStopping && retry)
+}
+
+// A failed unpark may leave a live EC2 instance. Stop it without erasing the
+// original failure or making a broken desktop appear ready for a normal start.
+func completeFailedUnparkStop(ctx context.Context, s store.Store, id, token string, stopped bool) error {
+	d, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if d.State != store.StateStopping || d.LifecycleOperationToken != token || d.FailurePhase != "unpark" {
+		return store.ErrStateConflict
+	}
+	d.State, d.LifecycleOperationToken = store.StateFailed, ""
+	if stopped {
+		d.StopReason = store.StopReasonUserRequest
+		d.StoppedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return s.Update(ctx, d)
 }
