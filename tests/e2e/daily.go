@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/orchael/desktopctl/internal/health"
 	"github.com/orchael/desktopctl/internal/store"
 )
 
@@ -27,7 +28,6 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 		{"workspace list", []string{"workspace", "list", "--env", c.state.Environment, "--json"}},
 		{"workspace status", []string{"workspace", "status", workspace, "--env", c.state.Environment, "--json"}},
 		{"AMI list", []string{"ami", "list", "--json"}},
-		{"desktop doctor", []string{"doctor", id, "--wait", "--json"}},
 		{"park preview", []string{"park", id, "--dry-run"}},
 		{"companion app URL", []string{"app", "url"}},
 		{"agent status", []string{"agent", "status", id, "--tunnel", "ssh", "--json"}},
@@ -74,6 +74,9 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 			}
 		}
 	}
+	if err := checkDailyDoctor(ctx, c, 10*time.Second); err != nil {
+		return err
+	}
 	if !c.state.NoDNS {
 		logStage("daily DNS delegation")
 		if _, err := c.call(ctx, "dns", "check"); err != nil {
@@ -113,6 +116,9 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 	workspacePath := "/workspace/" + strings.Split(c.state.Repo, "/")[1]
 	out, err := c.remote(ctx, host, "XDG_RUNTIME_DIR=/run/user/$(id -u) python3 "+shellQuote(remotePath)+" "+shellQuote(workspacePath), nil)
 	if err != nil {
+		if label := dailyRemoteFailure(out); label != "" {
+			return fmt.Errorf("daily remote %s failed; resources retained", label)
+		}
 		return fmt.Errorf("daily remote components: %w", err)
 	}
 	if strings.TrimSpace(string(out)) != "PASS daily-components" {
@@ -126,6 +132,48 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 		return fmt.Errorf("bridge did not recover after secrets reload: %w", err)
 	}
 	return nil
+}
+
+func checkDailyDoctor(ctx context.Context, c *cli, interval time.Duration) error {
+	logStage("daily desktop doctor")
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	for {
+		out, err := c.call(waitCtx, "doctor", c.state.DesktopID, "--json")
+		if err == nil {
+			var report health.Report
+			if json.Unmarshal(out, &report) != nil {
+				return errors.New("daily desktop doctor returned invalid JSON")
+			}
+			if report.Passed && report.DesktopID == c.state.DesktopID && len(report.Checks) > 0 {
+				return nil
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("daily desktop doctor did not pass: %w", waitCtx.Err())
+		case <-time.After(interval):
+		}
+	}
+}
+
+// Only labels emitted by remote_daily.py are safe to surface; provider output
+// and arbitrary SSH stdout remain withheld.
+func dailyRemoteFailure(out []byte) string {
+	label := strings.TrimPrefix(strings.TrimSpace(string(out)), "FAIL ")
+	for _, allowed := range []string{
+		"cloud-init", "bridge-service", "desktop-service", "web-service", "docker-service",
+		"bridge-version", "bridge-doctor", "bridge-server", "bridge-sessions",
+		"codex-version", "claude-version", "opencode-version", "gemini-version",
+		"pilot-registration", "git", "docker", "node", "go", "python", "uv",
+		"tmux", "nvim", "helm", "bridge-providers", "pilot-tools",
+		"codex-session", "claude-session", "workspace-argument",
+	} {
+		if label == allowed && strings.TrimSpace(string(out)) == "FAIL "+allowed {
+			return allowed
+		}
+	}
+	return ""
 }
 
 // dailyLifecycle exercises reversible stop/start and the explicit EFS
@@ -176,6 +224,7 @@ func dailyLifecycle(ctx context.Context, c *cli, host string) error {
 	if newHost == "" {
 		newHost = "ubuntu@" + d.Hostname
 	}
+	c.hostKeyAlias = d.InstanceID
 	_, err = c.remote(ctx, newHost, "rm -- "+shellQuote(marker), nil)
 	return err
 }
@@ -201,10 +250,15 @@ func waitDesktopState(ctx context.Context, c *cli, want store.LifecycleState) er
 }
 
 func checkDailyMarker(ctx context.Context, c *cli, marker string) error {
+	return checkDailyMarkerWithInterval(ctx, c, marker, 10*time.Second)
+}
+
+func checkDailyMarkerWithInterval(ctx context.Context, c *cli, marker string, interval time.Duration) error {
 	d, err := c.Desktop(ctx, c.state.DesktopID)
 	if err != nil {
 		return err
 	}
+	c.hostKeyAlias = d.InstanceID
 	host := d.SSHTarget
 	if host == "" {
 		host = "ubuntu@" + d.Hostname
@@ -212,12 +266,20 @@ func checkDailyMarker(ctx context.Context, c *cli, marker string) error {
 	if !strings.HasPrefix(host, "ubuntu@") || strings.ContainsAny(host, "\n\r \t") {
 		return errors.New("invalid restored SSH target")
 	}
-	out, err := c.remote(ctx, host, "cat -- "+shellQuote(marker), nil)
-	if err != nil {
-		return err
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	for {
+		out, err := c.remote(waitCtx, host, "mountpoint -q /workspace && cat -- "+shellQuote(marker), nil)
+		if err == nil {
+			if strings.TrimSpace(string(out)) != c.state.RunID {
+				return errors.New("EFS marker did not survive lifecycle transition")
+			}
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("EFS marker was not readable after lifecycle transition: %w", waitCtx.Err())
+		case <-time.After(interval):
+		}
 	}
-	if strings.TrimSpace(string(out)) != c.state.RunID {
-		return errors.New("EFS marker did not survive lifecycle transition")
-	}
-	return nil
 }

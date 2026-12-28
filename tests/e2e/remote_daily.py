@@ -86,13 +86,25 @@ def provider_session(provider, workspace):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    buffer = b""
-    deadline = time.monotonic() + 180
     try:
         process.stdin.write(prompt.encode())
         process.stdin.flush()
+        await_provider_answer(process, marker)
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def await_provider_answer(process, marker, timeout=180):
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    buffer = b""
+    deadline = time.monotonic() + timeout
+    try:
         while time.monotonic() < deadline:
             for key, _ in selector.select(timeout=1):
                 chunk = os.read(key.fileobj.fileno(), 65536)
@@ -103,17 +115,9 @@ def provider_session(provider, workspace):
                 # marker on a later line after the initial input was sent.
                 if provider_answered(buffer, marker):
                     return
-            if process.poll() is not None:
-                raise RuntimeError("provider session exited before answering")
         raise RuntimeError("provider response timed out")
     finally:
         selector.close()
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
 
 
 def provider_answered(buffer, marker):

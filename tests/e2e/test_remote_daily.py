@@ -3,6 +3,8 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 
@@ -13,6 +15,18 @@ SPEC.loader.exec_module(DAILY)
 
 
 class DailyRemoteTest(unittest.TestCase):
+    def test_provider_answer_written_before_exit_is_accepted(self):
+        marker = "DAILY_SMOKE_finished"
+        process = subprocess.Popen(
+            [sys.executable, "-c", "print('" + marker + "')"],
+            stdout=subprocess.PIPE,
+        )
+        try:
+            process.wait(timeout=2)
+            DAILY.await_provider_answer(process, marker, timeout=1)
+        finally:
+            process.stdout.close()
+
     def test_provider_answer_requires_actual_answer(self):
         marker = "DAILY_SMOKE_123"
         prompt = ("Reply with exactly this token and no other text: " + marker + "\n").encode()

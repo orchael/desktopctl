@@ -71,9 +71,10 @@ func failureCategory(output string) string {
 }
 
 type cli struct {
-	binary string
-	state  *state
-	exec   executor
+	binary       string
+	state        *state
+	exec         executor
+	hostKeyAlias string
 }
 
 func (c *cli) call(ctx context.Context, args ...string) ([]byte, error) {
@@ -156,6 +157,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	var s *state
 	var err error
+	var checkoutVersion, checkoutReason string
 	if *reuse != "" || *clean != "" {
 		p := *reuse
 		if *clean != "" {
@@ -215,6 +217,11 @@ func run(ctx context.Context, args []string) error {
 		if _, e = os.Stat(*key); e != nil {
 			return e
 		}
+		if err = validateScenarioSSHKey(&state{Config: *configPath, SSHKey: *key}); err != nil {
+			return err
+		}
+		// Snapshot cleanliness before a repository-local --state can make Git dirty.
+		checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
 		var id [8]byte
 		if _, e = rand.Read(id[:]); e != nil {
 			return e
@@ -242,17 +249,6 @@ func run(ctx context.Context, args []string) error {
 		if err = validateScenarioSSHKey(s); err != nil {
 			return err
 		}
-		if !s.DesktopCreated && s.AMIID == "" {
-			selected, reason, e := resolveAMI(ctx, s.Region, s.Profile, s.Config, runCommand)
-			if e != nil {
-				return e
-			}
-			s.AMIID = selected
-			if err = s.save(); err != nil {
-				return err
-			}
-			logStage("selected AMI " + selected + " (" + reason + ")")
-		}
 	}
 	logStage("state " + s.Path + "; workspace " + s.Name)
 	c := &cli{binary: *binary, state: s, exec: runCommand}
@@ -275,15 +271,18 @@ func run(ctx context.Context, args []string) error {
 		if (!s.WorkspaceCreated && !s.WorkspaceCreateAttempted) || s.DesktopTerminated || s.WorkspaceDeleted {
 			return errors.New("state has no reusable desktop/workspace")
 		}
-		if s.DesktopCreated && s.AMIID == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
-			return errors.New("daily smoke test cannot reuse a desktop without a pinned AMI in its runner state")
-		}
 		if !s.DesktopCreated && *scenario == "codex-auth" && *bridge == "" {
 			return errors.New("--bridgectl-binary is required when resuming a workspace to create its desktop")
 		}
 		err = resume(ctx, c, s)
 	} else {
-		err = provision(ctx, c, s)
+		err = selectAndPinAMI(ctx, s, checkoutVersion, checkoutReason)
+		if err == nil {
+			err = provision(ctx, c, s)
+		}
+	}
+	if err == nil && s.AMIID == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
+		err = errors.New("daily smoke test cannot reuse a desktop without a pinned AMI in its runner state")
 	}
 	if err == nil {
 		err = exercise(ctx, c, *bridge, *scenario)
@@ -417,8 +416,27 @@ func resume(ctx context.Context, c *cli, s *state) error {
 		if w.State != store.WorkspaceStateAvailable {
 			return errors.New("runner workspace is not available; inspect its state before retrying desktop creation")
 		}
+		if s.AMIID == "" {
+			version, reason := smokeCheckoutVersion(ctx, c.exec)
+			if err := selectAndPinAMI(ctx, s, version, reason); err != nil {
+				return err
+			}
+		}
 		return createDesktop(ctx, c, s)
 	}
+	return nil
+}
+
+func selectAndPinAMI(ctx context.Context, s *state, version, reason string) error {
+	selected, err := resolveAMI(ctx, s.Region, s.Profile, s.Config, version)
+	if err != nil {
+		return err
+	}
+	s.AMIID = selected
+	if err := s.save(); err != nil {
+		return err
+	}
+	logStage("selected AMI " + selected + " (" + reason + ")")
 	return nil
 }
 
@@ -502,7 +520,11 @@ func createDesktop(ctx context.Context, c *cli, s *state) error {
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
 func (c *cli) remote(ctx context.Context, host, command string, input []byte) ([]byte, error) {
-	return c.exec(ctx, "ssh", []string{"-i", c.state.SSHKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(filepath.Dir(c.state.Path), "known_hosts"), host, command}, input)
+	args := []string{"-i", c.state.SSHKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(filepath.Dir(c.state.Path), "known_hosts")}
+	if c.hostKeyAlias != "" {
+		args = append(args, "-o", "HostKeyAlias="+c.hostKeyAlias)
+	}
+	return c.exec(ctx, "ssh", append(args, host, command), input)
 }
 
 func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
@@ -510,6 +532,7 @@ func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
 	if err != nil {
 		return err
 	}
+	c.hostKeyAlias = d.InstanceID
 	host := d.SSHTarget
 	if host == "" {
 		host = "ubuntu@" + d.Hostname

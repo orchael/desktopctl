@@ -31,15 +31,14 @@ func smokeCheckoutVersion(ctx context.Context, execute executor) (string, string
 
 // resolveSmokeAMI searches images owned by the current account and the
 // configured publisher. It does not depend on the operator's active AMI pin.
-func resolveSmokeAMI(ctx context.Context, region, profile, configPath string, execute executor) (string, string, error) {
+func resolveSmokeAMI(ctx context.Context, region, profile, configPath, requestedVersion string) (string, error) {
 	operator, err := config.LoadOrDefault(configPath)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	requestedVersion, reason := smokeCheckoutVersion(ctx, execute)
 	awsCfg, err := awsx.LoadConfig(ctx, region, profile)
 	if err != nil {
-		return "", "", fmt.Errorf("load AWS config for smoke AMI discovery: %w", err)
+		return "", fmt.Errorf("load AWS config for smoke AMI discovery: %w", err)
 	}
 	owners := []string{"self"}
 	if publisher := strings.TrimSpace(operator.Desktop.PublicAMIOwner); publisher != "" {
@@ -60,19 +59,19 @@ func resolveSmokeAMI(ctx context.Context, region, profile, configPath string, ex
 	var images []ec2types.Image
 	for page := 0; paginator.HasMorePages(); page++ {
 		if page == 10 {
-			return "", "", fmt.Errorf("smoke AMI discovery exceeded 10 pages in %s", region)
+			return "", fmt.Errorf("smoke AMI discovery exceeded 10 pages in %s", region)
 		}
 		result, err := paginator.NextPage(ctx)
 		if err != nil {
-			return "", "", fmt.Errorf("list smoke AMIs in %s: %w", region, err)
+			return "", fmt.Errorf("list smoke AMIs in %s: %w", region, err)
 		}
 		images = append(images, result.Images...)
 	}
 	id, err := selectSmokeAMI(images, requestedVersion)
 	if err != nil {
-		return "", "", fmt.Errorf("select smoke AMI in %s (%s): %w", region, reason, err)
+		return "", fmt.Errorf("select smoke AMI in %s (test version %q): %w", region, requestedVersion, err)
 	}
-	return id, reason, nil
+	return id, nil
 }
 
 func selectSmokeAMI(images []ec2types.Image, requestedVersion string) (string, error) {
