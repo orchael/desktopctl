@@ -42,10 +42,28 @@ the operator's usual pin before validation. The AMI should be `available`,
 `Public=false`, owned by the expected account, and tagged with the release's
 `DesktopctlVersion`, `DesktopWebVersion`, and `BridgeVersion`.
 
-If Ansible Galaxy is unavailable, use the pinned collection fallback in
-`.github/workflows/lint.yml`. Do not change the release inputs in the middle
-of a retry. Build failures may leave no AMI; verify Packer's cleanup before
-retrying.
+If Ansible Galaxy returns HTTP 503, stage a copy of the same Packer inputs and
+install the collections from the pinned Git commits used by
+`.github/workflows/lint.yml`. Packer's Ansible provisioner otherwise forces a
+Galaxy install even when the collections are already present. Only remove that
+forced install from the staged copy; keep the collection versions and all
+other build inputs fixed:
+
+```bash
+stage=$(mktemp -d /tmp/desktopctl-ami-stage-XXXXXX)
+cp -a packer ansible "$stage/"
+sed -i '/^[[:space:]]*galaxy_file[[:space:]]*=/d; /^[[:space:]]*galaxy_force_install[[:space:]]*=/d' \
+  "$stage/packer/ubuntu-desktop.pkr.hcl"
+ansible-galaxy collection install --no-deps -p /tmp/desktopctl-collections \
+  git+https://github.com/ansible-collections/ansible.posix.git,31376a3ee6bda4ff735ce43bf76e808a6593873f \
+  git+https://github.com/ansible-collections/community.general.git,127e59a2da44c36ee875f4c9b4381834dfc9f867
+bin/desktopctl --config "$candidate_config" ami build \
+  --packer-dir "$stage/packer" --regions us-east-2
+```
+
+Packer's `ANSIBLE_COLLECTIONS_PATH` is `/tmp/desktopctl-collections`, so that
+path is required for the staged build. Record that the fallback was used. Build
+failures may leave no AMI; verify Packer's cleanup before retrying.
 
 ## 3. Smoke test the exact AMI
 

@@ -28,6 +28,7 @@ type state struct {
 	AMIID                    string `json:"ami_id,omitempty"`
 	Scenario                 string `json:"scenario,omitempty"`
 	TestVersion              string `json:"test_version,omitempty"`
+	ReleaseEligible          bool   `json:"release_eligible,omitempty"`
 	SSHKey                   string `json:"ssh_key"`
 	NoDNS                    bool   `json:"no_dns,omitempty"`
 	DesktopID                string `json:"desktop_id,omitempty"`

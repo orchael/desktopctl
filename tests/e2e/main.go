@@ -162,6 +162,9 @@ func run(ctx context.Context, args []string) error {
 	if *scenario == "codex-auth" && *reuse == "" && *clean == "" && *bridge == "" {
 		return errors.New("--bridgectl-binary is required so new runs test the auth fix")
 	}
+	if (*scenario == "daily-components" || *scenario == "daily-lifecycle") && *bridge != "" {
+		return errors.New("daily release smoke cannot replace the AMI's bridgectl binary")
+	}
 	var s *state
 	var err error
 	var checkoutVersion, checkoutReason string
@@ -182,6 +185,12 @@ func run(ctx context.Context, args []string) error {
 		}
 		if *reuse != "" && s.Scenario != "" && s.Scenario != *scenario {
 			return fmt.Errorf("runner state is for %s, not %s", s.Scenario, *scenario)
+		}
+		if *reuse != "" && s.ReleaseEligible {
+			checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
+			if checkoutVersion == "" || checkoutVersion != s.TestVersion {
+				return fmt.Errorf("release smoke reuse requires the same clean checkout version %s (found %s)", s.TestVersion, checkoutReason)
+			}
 		}
 	} else {
 		if *repo == "" {
@@ -250,7 +259,7 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		f.Close()
-		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, Path: *statePath, Result: "creating"}
+		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, ReleaseEligible: checkoutVersion != "" && *bridge == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle"), Path: *statePath, Result: "creating"}
 		if err = s.save(); err != nil {
 			return err
 		}

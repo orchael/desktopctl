@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const credentialsLimit = 256 << 10
@@ -29,11 +30,20 @@ var credentialFiles = map[string]string{
 // FetchCredentials reads the bridge's local management identity over the same
 // authenticated SSH connection used to administer the desktop. SSH stdout is
 // never included in errors or logs because it contains private keys.
-func FetchCredentials(ctx context.Context, host, keyPath string, trustHost bool) (string, string, error) {
-	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`).MatchString(host) || keyPath == "" {
+func FetchCredentials(ctx context.Context, host, keyPath string, trustHost bool, port int, hostAlias string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	validHost := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
+	if !validHost.MatchString(host) || keyPath == "" || port < 0 || port > 65535 || (hostAlias != "" && !validHost.MatchString(hostAlias)) {
 		return "", "", errors.New("SSH hostname and key path are required for bridge credentials")
 	}
 	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-i", keyPath}
+	if port != 0 {
+		args = append(args, "-p", fmt.Sprint(port))
+	}
+	if hostAlias != "" {
+		args = append(args, "-o", "HostKeyAlias="+hostAlias)
+	}
 	if trustHost {
 		args = append(args, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null")
 	}
@@ -85,7 +95,7 @@ func unpackCredentials(archive []byte, dir string) (string, error) {
 		}
 		name := strings.TrimPrefix(h.Name, "./")
 		localName, expected := credentialFiles[name]
-		if name != "server.name" && !expected || h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA || seen[name] || h.Size <= 0 || h.Size > 64<<10 {
+		if (name != "server.name" && !expected) || h.Typeflag != tar.TypeReg || seen[name] || h.Size <= 0 || h.Size > 64<<10 {
 			return "", errors.New("bridge credential archive contains an unexpected entry")
 		}
 		seen[name] = true

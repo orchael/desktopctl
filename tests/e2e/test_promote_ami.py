@@ -71,6 +71,7 @@ class PromoteAMITest(unittest.TestCase):
                 {
                     "scenario": scenario,
                     "test_version": VERSION,
+                    "release_eligible": True,
                     "ami_id": AMI,
                     "profile": "marka",
                     "region": "us-east-2",
@@ -137,6 +138,13 @@ class PromoteAMITest(unittest.TestCase):
         state["result"] = "passed"
         self.components.write_text(json.dumps(state), encoding="utf-8")
         self.image["Images"][0]["ImageId"] = "ami-11111111111111111"
+        self.assertNotEqual(self.run_gate("--apply").returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_rejects_ineligible_smoke_evidence(self):
+        state = json.loads(self.components.read_text(encoding="utf-8"))
+        state["release_eligible"] = False
+        self.components.write_text(json.dumps(state), encoding="utf-8")
         self.assertNotEqual(self.run_gate("--apply").returncode, 0)
         self.assertFalse(self.marker.exists())
 

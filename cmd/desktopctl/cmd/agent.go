@@ -121,13 +121,10 @@ func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent
 		BridgePort: cfg.Agent.BridgePort,
 		TrustHost:  agentTrustHost || cfg.Agent.TrustHost,
 	}
-	credentialsDir, serverName, err := agent.FetchCredentials(ctx, d.Hostname, tcfg.SSHKeyPath, tcfg.TrustHost)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("load desktop bridge credentials: %w", err)
-	}
-
 	var tunnelProc *exec.Cmd
+	var credentialsTunnelProc *exec.Cmd
 	var client *agent.Client
+	credentialsDir := ""
 	cleanup := func() {
 		if client != nil {
 			_ = client.Close()
@@ -136,10 +133,48 @@ func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent
 			_ = tunnelProc.Process.Kill()
 			_ = tunnelProc.Wait()
 		}
+		if credentialsTunnelProc != nil && credentialsTunnelProc.Process != nil {
+			_ = credentialsTunnelProc.Process.Kill()
+			_ = credentialsTunnelProc.Wait()
+		}
 		_ = os.RemoveAll(credentialsDir)
 	}
 
 	mode := tunnel.Mode(agentTunnelMode)
+	credentialHost, credentialPort, hostAlias := d.Hostname, 0, ""
+	if mode == tunnel.ModeSSM {
+		credentialPort, err = tunnel.EphemeralPort()
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("SSH credential tunnel port: %w", err)
+		}
+		sshConfig := *tcfg
+		sshConfig.BridgePort = 22
+		credentialsTunnelProc = tunnel.SSMCommand(&sshConfig, credentialPort)
+		if err := credentialsTunnelProc.Start(); err != nil {
+			cleanup()
+			return nil, nil, nil, fmt.Errorf("start SSM SSH tunnel: %w", err)
+		}
+		if err := tunnel.WaitForPort(credentialPort, 30*time.Second); err != nil {
+			cleanup()
+			return nil, nil, nil, fmt.Errorf("SSM SSH tunnel not ready: %w", err)
+		}
+		credentialHost = "127.0.0.1"
+		hostAlias = d.Hostname
+		if hostAlias == "" {
+			hostAlias = d.InstanceID
+		}
+	}
+	credentialsDir, serverName, err := agent.FetchCredentials(ctx, credentialHost, tcfg.SSHKeyPath, tcfg.TrustHost, credentialPort, hostAlias)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, fmt.Errorf("load desktop bridge credentials: %w", err)
+	}
+	if credentialsTunnelProc != nil {
+		_ = credentialsTunnelProc.Process.Kill()
+		_ = credentialsTunnelProc.Wait()
+		credentialsTunnelProc = nil
+	}
+
 	switch mode {
 	case tunnel.ModeSSM:
 		tunnelProc = tunnel.SSMCommand(tcfg, localPort)
@@ -171,7 +206,8 @@ func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent
 }
 
 func runAgentStatus(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 	_, c, cleanup, err := getDesktopAndTunnel(ctx, args[0])
 	if err != nil {
 		return err
@@ -191,7 +227,8 @@ func runAgentStatus(cmd *cobra.Command, args []string) error {
 }
 
 func runAgentProviders(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 	_, c, cleanup, err := getDesktopAndTunnel(ctx, args[0])
 	if err != nil {
 		return err
@@ -220,7 +257,8 @@ func runAgentStart(cmd *cobra.Command, args []string) error {
 	if agentProvider == "" {
 		return fmt.Errorf("--provider is required")
 	}
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 
 	_, c, cleanup, err := getDesktopAndTunnel(ctx, args[0])
 	if err != nil {
@@ -243,7 +281,8 @@ func runAgentStart(cmd *cobra.Command, args []string) error {
 }
 
 func runAgentStop(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 	sessionID := args[1]
 
 	_, c, cleanup, err := getDesktopAndTunnel(ctx, args[0])
@@ -260,7 +299,7 @@ func runAgentStop(cmd *cobra.Command, args []string) error {
 }
 
 func runAgentSessions(cmd *cobra.Command, args []string) error {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	_, c, cleanup, err := getDesktopAndTunnel(ctx, args[0])
