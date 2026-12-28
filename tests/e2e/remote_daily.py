@@ -86,11 +86,16 @@ def provider_challenge():
             first + " and " + second, first + second)
 
 
-def provider_session(provider, workspace):
+def bridge_sessions(provider):
+    listing = command(["bridgectl", "session", "list"]).decode(errors="replace")
+    return {match.group(1): match.group(2) for match in re.finditer(
+        r"(?m)^([0-9a-f-]{36})\s+" + re.escape(provider) + r"\s+(\w+)", listing)}
+
+
+def bridge_provider_session(provider, workspace):
     # Bridge's --no-tty interactive attach exposes terminal control bytes, not
-    # a reliable line-oriented challenge channel. Codex supports a structured
-    # Bridge session lifecycle; Claude needs the optional agent SDK for that
-    # mode, so its live check uses the noninteractive CLI below.
+    # a reliable line-oriented challenge channel. Use it only for lifecycle
+    # validation. Claude needs the optional agent SDK for structured mode.
     if provider == "codex":
         started = command([
             "bridgectl", "session", "start", str(workspace), "--provider", provider,
@@ -100,10 +105,45 @@ def provider_session(provider, workspace):
         if not match:
             raise RuntimeError("Bridge did not confirm provider session start")
         try:
-            if match.group(1) not in command(["bridgectl", "session", "list"]).decode(errors="replace"):
+            if bridge_sessions(provider).get(match.group(1)) != "running":
                 raise RuntimeError("Bridge did not list provider session")
         finally:
             command(["bridgectl", "session", "stop", match.group(1)])
+        return
+
+    before = set(bridge_sessions(provider))
+    process = subprocess.Popen([
+        "bridgectl", "session", "start", str(workspace), "--provider", provider,
+        "--mode", "interactive", "--no-tty",
+    ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    created = None
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            new = {session: status for session, status in bridge_sessions(provider).items()
+                   if session not in before}
+            if new:
+                created, status = next(iter(new.items()))
+                if status in ("running", "attached"):
+                    return
+            if process.poll() is not None:
+                raise RuntimeError("Bridge provider attach exited before session was ready")
+            time.sleep(1)
+        raise RuntimeError("Bridge provider session did not become ready")
+    finally:
+        if created:
+            command(["bridgectl", "session", "stop", created])
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def provider_session(provider, workspace):
+    bridge_provider_session(provider, workspace)
 
     prompt, marker = provider_challenge()
     env = os.environ.copy()

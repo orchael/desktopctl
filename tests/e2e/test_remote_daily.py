@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -25,7 +26,7 @@ class DailyRemoteTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 bridge_calls = [
                     ("Session " + session_id + " started in structured mode.\n").encode(),
-                    session_id.encode(), b"stopped",
+                    (session_id + "  codex  running  idle\n").encode(), b"stopped",
                 ]
                 with mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", marker)), \
                      mock.patch.object(DAILY, "command", side_effect=bridge_calls) as bridge, \
@@ -38,6 +39,28 @@ class DailyRemoteTest(unittest.TestCase):
                             DAILY.provider_session("codex", Path("/workspace/desktopctl"))
                     self.assertEqual(bridge.call_args_list[-1].args[0],
                                      ["bridgectl", "session", "stop", session_id])
+
+    def test_provider_rejects_failed_or_timed_out_cli(self):
+        with mock.patch.object(DAILY, "bridge_provider_session"), \
+             mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", "answer")):
+            for outcome in (SimpleNamespace(returncode=1, stdout=b"answer\n"),
+                            subprocess.TimeoutExpired("codex", 90)):
+                with self.subTest(outcome=type(outcome).__name__), \
+                     mock.patch.object(DAILY.subprocess, "run", side_effect=(outcome
+                         if isinstance(outcome, Exception) else None),
+                         return_value=(outcome if not isinstance(outcome, Exception) else None)):
+                    with self.assertRaises((RuntimeError, subprocess.TimeoutExpired)):
+                        DAILY.provider_session("codex", Path("/workspace/desktopctl"))
+
+    def test_claude_bridge_interactive_session_is_stopped(self):
+        session_id = "12345678-1234-1234-1234-123456789abc"
+        process = mock.Mock()
+        with mock.patch.object(DAILY, "bridge_sessions", side_effect=[{}, {session_id: "attached"}]), \
+             mock.patch.object(DAILY.subprocess, "Popen", return_value=process), \
+             mock.patch.object(DAILY, "command", return_value=b"stopped") as bridge:
+            DAILY.bridge_provider_session("claude", Path("/workspace/desktopctl"))
+        bridge.assert_called_once_with(["bridgectl", "session", "stop", session_id])
+        process.terminate.assert_called_once()
 
     def test_pilot_reply_uses_matching_request_id(self):
         reader, writer = os.pipe()

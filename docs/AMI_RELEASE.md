@@ -96,11 +96,12 @@ cleanup. Cloud-init writes provider credentials to
 file. Check whether the expected key names are present without displaying
 values, then inspect bridgectl service and provider errors locally. Check
 credential freshness as well as presence. The daily probe verifies Bridge
-provider inventory and Codex session lifecycle, then challenges Codex and
-Claude through their noninteractive CLIs. Bridge's interactive `--no-tty`
-attach emits terminal control data and is not a reliable line-oriented answer
-channel. Claude structured mode additionally requires an optional agent SDK
-that this AMI does not install. A binary version probe alone does not prove
+provider inventory and Codex and Claude session lifecycles, then challenges
+both providers through their noninteractive CLIs. Bridge's interactive
+`--no-tty` attach emits terminal control data and is not a reliable
+line-oriented answer channel. Claude structured mode additionally requires an
+optional agent SDK that this AMI does not install, so the lifecycle check uses
+interactive mode. A binary version probe alone does not prove
 that a live provider can answer. Keep a failed state as failed even when a
 later manual command succeeds, and run a fresh smoke scenario after fixing it.
 
