@@ -17,6 +17,15 @@ This file provides shared repository guidance for agent tools that read AGENTS.m
 - Coverage threshold: 60% for Go internal packages (excluding `internal/awsx` and `cmd/`, which need real AWS); 50% for TypeScript
 - Generated or protected paths: `apps/desktop-web/dist/` (build output — do not edit directly)
 
+## Daily workflow smoke tests
+
+For agent-run AWS smoke tests, use the commands and cleanup procedure in the
+[root README](README.md#daily-workflow-smoke-tests). The
+[E2E runner guide](tests/e2e/README.md#daily-workflow-smoke-tests) describes
+prerequisites and what each scenario checks. Verify the intended `--config` and
+AWS account before running the opt-in tests; they provision a disposable
+desktop and EFS workspace for each scenario.
+
 ## Installed agent rules
 
 Created by Ballast. Do not edit this section.
