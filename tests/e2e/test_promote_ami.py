@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AMI = "ami-0123456789abcdef0"
 ACCOUNT = "819363892004"
 VERSION = "0.11.1"
+REVISION = "a" * 40
 
 
 class PromoteAMITest(unittest.TestCase):
@@ -29,6 +30,8 @@ class PromoteAMITest(unittest.TestCase):
             "    print(os.environ['FAKE_ACCOUNT'])\n"
             "elif args[:2] == ['ec2', 'modify-image-attribute']:\n"
             "    pathlib.Path(os.environ['FAKE_MARKER']).write_text('published')\n"
+            "elif args[:2] == ['ec2', 'get-image-block-public-access-state']:\n"
+            "    print(os.environ.get('FAKE_SHARING_STATE', 'unblocked'))\n"
             "elif args[:2] == ['ec2', 'describe-images']:\n"
             "    if '--query' in args:\n"
             "        print('True' if pathlib.Path(os.environ['FAKE_MARKER']).exists() else 'False')\n"
@@ -39,6 +42,18 @@ class PromoteAMITest(unittest.TestCase):
             encoding="utf-8",
         )
         aws.chmod(0o755)
+        git = self.dir / "git"
+        git.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:1] == ['-C']: args = args[2:]\n"
+            "if args[:1] == ['rev-parse']: print(os.environ['FAKE_REVISION'])\n"
+            "elif args[:1] == ['status']: print('')\n"
+            "else: sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        git.chmod(0o755)
         self.image = {
             "Images": [
                 {
@@ -71,7 +86,9 @@ class PromoteAMITest(unittest.TestCase):
                 {
                     "scenario": scenario,
                     "test_version": VERSION,
+                    "test_revision": REVISION,
                     "cli_version": VERSION,
+                    "cli_revision": REVISION,
                     "release_eligible": True,
                     "ami_id": AMI,
                     "profile": "marka",
@@ -95,6 +112,8 @@ class PromoteAMITest(unittest.TestCase):
             FAKE_ACCOUNT=ACCOUNT,
             FAKE_MARKER=str(self.marker),
             FAKE_IMAGE=json.dumps(self.image),
+            FAKE_SHARING_STATE=getattr(self, "sharing_state", "unblocked"),
+            FAKE_REVISION=REVISION,
         )
         return subprocess.run(
             [
@@ -150,6 +169,18 @@ class PromoteAMITest(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         state["release_eligible"] = True
         state["cli_version"] = "0.11.0"
+        self.components.write_text(json.dumps(state), encoding="utf-8")
+        self.assertNotEqual(self.run_gate("--apply").returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_rejects_blocked_public_sharing(self):
+        self.sharing_state = "block-new-sharing"
+        self.assertNotEqual(self.run_gate("--apply").returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_rejects_same_version_with_other_revision(self):
+        state = json.loads(self.components.read_text(encoding="utf-8"))
+        state["cli_revision"] = "b" * 40
         self.components.write_text(json.dumps(state), encoding="utf-8")
         self.assertNotEqual(self.run_gate("--apply").returncode, 0)
         self.assertFalse(self.marker.exists())

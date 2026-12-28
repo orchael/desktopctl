@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/term"
 )
 
 const credentialsLimit = 256 << 10
@@ -37,7 +39,11 @@ func FetchCredentials(ctx context.Context, host, keyPath string, trustHost bool,
 	if !validHost.MatchString(host) || keyPath == "" || port < 0 || port > 65535 || (hostAlias != "" && !validHost.MatchString(hostAlias)) {
 		return "", "", errors.New("SSH hostname and key path are required for bridge credentials")
 	}
-	args := []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-i", keyPath}
+	interactive := term.IsTerminal(int(os.Stdin.Fd()))
+	args := []string{"-T", "-o", "ConnectTimeout=10", "-i", keyPath}
+	if !interactive {
+		args = append(args, "-o", "BatchMode=yes")
+	}
 	if port != 0 {
 		args = append(args, "-p", fmt.Sprint(port))
 	}
@@ -54,8 +60,10 @@ func FetchCredentials(ctx context.Context, host, keyPath string, trustHost bool,
 	if err != nil {
 		return "", "", fmt.Errorf("open bridge credential stream: %w", err)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	if interactive {
+		cmd.Stdin = os.Stdin
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("start SSH bridge credential transfer: %w", err)
 	}
@@ -67,7 +75,7 @@ func FetchCredentials(ctx context.Context, host, keyPath string, trustHost bool,
 		return "", "", errors.New("bridge credential transfer exceeded size limit or failed")
 	}
 	if err := cmd.Wait(); err != nil {
-		return "", "", fmt.Errorf("read bridge credentials over SSH: %w", err)
+		return "", "", errors.New("read bridge credentials over SSH: authentication failed or remote files unavailable; unlock the SSH key in an agent for unattended use")
 	}
 	dir, err := os.MkdirTemp("", "desktopctl-bridge-credentials-")
 	if err != nil {

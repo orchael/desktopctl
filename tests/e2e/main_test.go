@@ -375,6 +375,10 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 
 func TestCommandFlowSSHLogin(t *testing.T) {
 	stubSmokeAMI(t)
+	resolveAMI = func(context.Context, string, string, string, string) (string, error) {
+		t.Fatal("explicit AMI unexpectedly used discovery")
+		return "", nil
+	}
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
 	key := filepath.Join(dir, "key")
@@ -388,14 +392,14 @@ func TestCommandFlowSSHLogin(t *testing.T) {
 	previous := runCommand
 	runCommand = f.execute
 	t.Cleanup(func() { runCommand = previous })
-	if err := run(context.Background(), []string{"--cli", "test-cli", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login", "--no-dns"}); err != nil {
+	if err := run(context.Background(), []string{"--cli", "test-cli", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login", "--no-dns", "--ami", "ami-0123456789abcdef0"}); err != nil {
 		t.Fatal(err)
 	}
 	s, err := loadState(stateFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !f.noDNS || !s.NoDNS || !s.DesktopTerminated || !s.WorkspaceDeleted {
+	if !f.noDNS || !s.NoDNS || s.AMIID != "ami-0123456789abcdef0" || !s.DesktopTerminated || !s.WorkspaceDeleted {
 		t.Fatalf("SSH run did not use no-DNS creation and clean up: state=%+v events=%v", s, f.events)
 	}
 }
@@ -528,6 +532,12 @@ func TestDailyPrerequisiteFailurePreventsProvisioning(t *testing.T) {
 	runCommand = func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
 		if program == "git" && args[0] == "status" {
 			return nil, nil
+		}
+		if program == "git" && args[0] == "rev-parse" {
+			return []byte(strings.Repeat("a", 40) + "\n"), nil
+		}
+		if program == "go" && args[0] == "version" {
+			return []byte("build\tvcs.revision=" + strings.Repeat("a", 40) + "\nbuild\tvcs.modified=false\n"), nil
 		}
 		if program == "test-cli" && args[0] == "version" {
 			return []byte("desktopctl " + version.Version + "\n"), nil

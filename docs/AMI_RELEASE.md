@@ -16,8 +16,9 @@ Wait for both publish jobs to pass. The Packer bake downloads that exact web
 package, so a package release must precede the standard AMI build.
 
 Pull the release commit and build the CLI from it. Check that its `version`
-output matches the tag. Work from a clean checkout while smoke testing: the E2E
-runner uses the checkout version to select an AMI. Run `go test ./...` and the
+output matches the tag. Work from a clean release tag checkout while smoke
+testing: the E2E runner verifies the tag commit, the CLI's Go VCS revision,
+and its clean build metadata before recording promotion eligibility. Run `go test ./...` and the
 relevant web checks before the GitHub release; the publish jobs run them again
 from the tag.
 
@@ -75,9 +76,9 @@ paths and confirm both `selected AMI` lines show the candidate ID.
 
 ```bash
 bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
-  --cli ./bin/desktopctl --scenario daily-components --timeout 45m
+  --cli ./bin/desktopctl --ami AMI_ID --scenario daily-components --timeout 45m
 bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
-  --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
+  --cli ./bin/desktopctl --ami AMI_ID --scenario daily-lifecycle --timeout 60m
 ```
 
 The state files record the scenario, clean checkout version, verified CLI
@@ -116,7 +117,10 @@ bash scripts/promote-ami.sh --profile marka --account-id ACCOUNT_ID \
 ```
 
 The gate checks account ownership, a private available AMI, version and shared
-tags, and two distinct passing, cleaned-up E2E runs for that image. It adds
+tags, regional AMI public-sharing access, and two distinct passing, cleaned-up
+E2E runs for that image. If regional AMI Block Public Access is enabled, review
+the account setting separately with the account owner; the promotion command
+does not change it. It adds
 public launch permission and verifies `Public=true`. Confirm discovery with
 `bash scripts/public-amis.sh list --profile marka --regions us-east-2` and a
 fresh `desktopctl ami list`. A consumer with an explicit `active_ami` pin will

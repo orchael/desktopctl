@@ -40,14 +40,21 @@ done
    -f "$components_state" && -f "$lifecycle_state" ]] || { usage >&2; exit 2; }
 command -v aws >/dev/null && command -v jq >/dev/null || { echo 'aws and jq are required' >&2; exit 2; }
 
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+release_revision=$(git -C "$repo_root" rev-parse --verify "v${version}^{commit}") || { echo "release tag v$version is unavailable" >&2; exit 1; }
+head_revision=$(git -C "$repo_root" rev-parse HEAD)
+[[ "$release_revision" == "$head_revision" && "$release_revision" =~ ^[0-9a-f]{40}$ ]] || { echo 'promotion requires the release tag checkout' >&2; exit 1; }
+[[ -z "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=all)" ]] || { echo 'promotion requires a clean release checkout' >&2; exit 1; }
+
 actual_account=$(aws sts get-caller-identity --profile "$profile" --query Account --output text)
 [[ "$actual_account" == "$account_id" ]] || { echo "AWS account mismatch: expected $account_id, got $actual_account" >&2; exit 1; }
 
 check_state() {
   local path=$1 scenario=$2
   jq -e --arg ami "$ami_id" --arg version "$version" --arg profile "$profile" \
-    --arg region "$region" --arg scenario "$scenario" '
+    --arg region "$region" --arg scenario "$scenario" --arg revision "$release_revision" '
     .scenario == $scenario and .test_version == $version and .cli_version == $version and
+    .test_revision == $revision and .cli_revision == $revision and
     .release_eligible == true and .ami_id == $ami and
     .profile == $profile and .region == $region and .result == "passed" and
     .desktop_created == true and .desktop_terminated == true and
@@ -60,6 +67,10 @@ check_state "$lifecycle_state" daily-lifecycle
 components_run=$(jq -r .run_id "$components_state")
 lifecycle_run=$(jq -r .run_id "$lifecycle_state")
 [[ "$components_run" != "$lifecycle_run" ]] || { echo 'Smoke scenarios must use separate fixtures' >&2; exit 1; }
+
+sharing_state=$(aws ec2 get-image-block-public-access-state --profile "$profile" --region "$region" \
+  --query ImageBlockPublicAccessState --output text)
+[[ "$sharing_state" == unblocked ]] || { echo "AMI public sharing is blocked in $region ($sharing_state); review the regional account setting before promotion" >&2; exit 1; }
 
 image=$(aws ec2 describe-images --profile "$profile" --region "$region" \
   --owners self --image-ids "$ami_id" --output json)
