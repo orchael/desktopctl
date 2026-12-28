@@ -27,16 +27,17 @@ type PulumiRunner interface {
 
 // CreateDesktopRequest is the API request body for POST /api/desktops.
 type CreateDesktopRequest struct {
-	Owner          string   `json:"owner"`
-	Name           string   `json:"name,omitempty"`
-	Repos          []string `json:"repos,omitempty"`
-	AMIID          string   `json:"ami_id,omitempty"`
-	InstanceType   string   `json:"instance_type,omitempty"`
-	VolumeSize     int      `json:"volume_size,omitempty"`
-	MarketType     string   `json:"market_type,omitempty"`
-	SpotMaxPrice   string   `json:"spot_max_price,omitempty"`
-	Environment    string   `json:"environment,omitempty"`
-	UserDataBase64 string   `json:"user_data_base64,omitempty"`
+	Owner                string   `json:"owner"`
+	Name                 string   `json:"name,omitempty"`
+	Repos                []string `json:"repos,omitempty"`
+	AMIID                string   `json:"ami_id,omitempty"`
+	BridgePackageVersion string   `json:"bridge_package_version,omitempty"`
+	InstanceType         string   `json:"instance_type,omitempty"`
+	VolumeSize           int      `json:"volume_size,omitempty"`
+	MarketType           string   `json:"market_type,omitempty"`
+	SpotMaxPrice         string   `json:"spot_max_price,omitempty"`
+	Environment          string   `json:"environment,omitempty"`
+	UserDataBase64       string   `json:"user_data_base64,omitempty"`
 }
 
 // Service owns control-plane operations over the fleet.

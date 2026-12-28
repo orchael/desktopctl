@@ -24,6 +24,33 @@ func parkedFixture() (*store.Desktop, *store.Workspace) {
 	return d, w
 }
 
+func TestSuccessfulUnparkClearsPreviousInstanceStopMetadata(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewInMemoryStore()
+	d, _ := parkedFixture()
+	d.State = store.StateFailed
+	d.FailurePhase = "unpark"
+	d.FailureMsg = "bootstrap failed"
+	d.StopReason = store.StopReasonUserRequest
+	d.StoppedAt = "2026-12-28T00:00:00Z"
+	d.InstanceID = "i-old"
+	if err := s.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := completeUnparkWithPrepare(ctx, s, d, nil,
+		func() (map[string]string, error) { return map[string]string{"instanceId": "i-new"}, nil },
+		func(*store.Desktop) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.Get(ctx, d.DesktopID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.State != store.StateReady || ready.FailurePhase != "" || ready.StopReason != "" || ready.StoppedAt != "" {
+		t.Fatalf("successful replacement retained previous instance stop metadata: %+v", ready)
+	}
+}
+
 func TestParkedDesktopAppearsInListAndStatus(t *testing.T) {
 	d, _ := parkedFixture()
 	d.State = store.StateParked

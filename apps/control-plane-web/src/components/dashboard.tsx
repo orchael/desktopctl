@@ -477,6 +477,7 @@ function CreatePanel({ busy, submit }: { busy: boolean; submit: (value: object) 
           name,
           repos,
           instance_type: String(data.get('instance_type') ?? '').trim(),
+          bridge_package_version: String(data.get('bridge_package_version') ?? '').trim(),
           market_type: String(data.get('market_type') ?? 'on-demand')
         });
       }}
@@ -497,6 +498,10 @@ function CreatePanel({ busy, submit }: { busy: boolean; submit: (value: object) 
         </label>
         <label>
           Instance type <input name="instance_type" placeholder="configured default" />
+        </label>
+        <label>
+          Bridgectl package version for an older AMI without a visible version tag
+          <input name="bridge_package_version" placeholder="for example 1.8.0" />
         </label>
         <label>
           Market{' '}

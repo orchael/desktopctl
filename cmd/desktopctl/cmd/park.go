@@ -573,6 +573,7 @@ func completeUnparkWithPrepare(ctx context.Context, s store.Store, original *sto
 	}
 	d.State, d.Readiness, d.UnparkOperationToken = store.StateReady, "restored and checked", ""
 	d.FailurePhase, d.FailureMsg = "", ""
+	d.StopReason, d.StoppedAt = "", ""
 	return s.Update(ctx, d)
 }
 
