@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import subprocess
 import sys
 import time
@@ -82,67 +83,104 @@ def provider_challenge():
     random = uuid.uuid4().hex
     first, second = "DAILY_SMOKE_" + random[:16], random[16:]
     return ("Reply with only the concatenation of these two strings: " +
-            first + " and " + second + "\n", first + second)
+            first + " and " + second, first + second)
+
+
+def bridge_sessions(provider):
+    listing = command(["bridgectl", "session", "list"]).decode(errors="replace")
+    return {match.group(1): match.group(2) for match in re.finditer(
+        r"(?m)^([0-9a-f-]{36})\s+" + re.escape(provider) + r"\s+(\w+)", listing)}
+
+
+def bridge_provider_session(provider, workspace):
+    # Bridge's --no-tty interactive attach exposes terminal control bytes, not
+    # a reliable line-oriented challenge channel. Use it only for lifecycle
+    # validation. Claude needs the optional agent SDK for structured mode.
+    if provider == "codex":
+        started = command([
+            "bridgectl", "session", "start", str(workspace), "--provider", provider,
+            "--mode", "structured", "--no-tty",
+        ], timeout=60).decode(errors="replace")
+        match = re.search(r"Session ([0-9a-f-]{36}) started in structured mode", started)
+        if not match:
+            raise RuntimeError("Bridge did not confirm provider session start")
+        try:
+            if bridge_sessions(provider).get(match.group(1)) != "running":
+                raise RuntimeError("Bridge did not list provider session")
+        finally:
+            command(["bridgectl", "session", "stop", match.group(1)])
+        return
+
+    before = set(bridge_sessions(provider))
+    process = subprocess.Popen([
+        "bridgectl", "session", "start", str(workspace), "--provider", provider,
+        "--mode", "interactive", "--no-tty",
+    ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    created = None
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            new = {session: status for session, status in bridge_sessions(provider).items()
+                   if session not in before}
+            if new:
+                created, status = next(iter(new.items()))
+                if status in ("running", "attached"):
+                    return
+            if process.poll() is not None:
+                raise RuntimeError("Bridge provider attach exited before session was ready")
+            time.sleep(1)
+        raise RuntimeError("Bridge provider session did not become ready")
+    finally:
+        try:
+            if created:
+                command(["bridgectl", "session", "stop", created])
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def claude_environment():
+    env = os.environ.copy()
+    # systemd loads the Bridge base EnvironmentFile first, then the desktop
+    # secrets drop-in. Mirror that order so the live challenge uses the token
+    # that the Bridge service receives.
+    for path in (Path("/home/ubuntu/.config/bridgectl/agents.env"),
+                 Path("/home/ubuntu/.config/environment.d/desktop-secrets.conf")):
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            try:
+                fields = shlex.split(line, comments=True)
+            except ValueError as error:
+                raise RuntimeError("provider credential file is malformed") from error
+            if fields and fields[0].startswith("CLAUDE_CODE_OAUTH_TOKEN="):
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = fields[0].split("=", 1)[1]
+    if not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        raise RuntimeError("Claude credential is absent")
+    return env
 
 
 def provider_session(provider, workspace):
+    bridge_provider_session(provider, workspace)
+
     prompt, marker = provider_challenge()
-    process = subprocess.Popen(
-        ["bridgectl", "session", "start", str(workspace), "--provider", provider, "--no-tty"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    try:
-        process.stdin.write(prompt.encode())
-        process.stdin.flush()
-        await_provider_answer(process, marker)
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-
-
-def await_provider_answer(process, marker, timeout=180):
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    buffer = b""
-    deadline = time.monotonic() + timeout
-    try:
-        while time.monotonic() < deadline:
-            for key, _ in selector.select(timeout=1):
-                chunk = os.read(key.fileobj.fileno(), 65536)
-                if not chunk:
-                    # EOF completes a final line that had no newline.
-                    if provider_answered(buffer + b"\n", marker):
-                        return
-                    raise RuntimeError("provider session closed before answering")
-                buffer = (buffer + chunk)[-1024 * 1024:]
-                # The prompt itself may be echoed by the client. Require the
-                # marker on a later line after the initial input was sent.
-                if provider_answered(buffer, marker):
-                    return
-        raise RuntimeError("provider response timed out")
-    finally:
-        selector.close()
-
-
-def provider_answered(buffer, marker):
-    clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buffer.decode(errors="replace"))
-    # Ignore the trailing fragment until a newline or EOF completes it.
-    for line in clean.split("\n")[:-1]:
-        if line.strip() == marker:
-            return True
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        item = event.get("item", {}) if isinstance(event, dict) else {}
-        if isinstance(item, dict) and item.get("type") == "agent_message" and item.get("text", "").strip() == marker:
-            return True
-    return False
+    env = os.environ.copy()
+    if provider == "codex":
+        env["CODEX_HOME"] = "/home/ubuntu/.config/bridgectl/codex-home"
+        args = ["/opt/bridgectl/node_modules/.bin/codex", "exec", "--skip-git-repo-check",
+                "-C", str(workspace), prompt]
+    else:
+        env = claude_environment()
+        args = ["/opt/bridgectl/node_modules/.bin/claude", "--print", prompt]
+    result = subprocess.run(args, cwd=workspace, env=env, capture_output=True,
+                            timeout=90, check=False)
+    if result.returncode or result.stdout.decode(errors="replace").strip() != marker:
+        raise RuntimeError("provider did not answer challenge")
 
 
 def main(workspace):
