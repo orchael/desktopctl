@@ -1,8 +1,8 @@
 # AWS desktop E2E scenarios
 
 This opt-in runner tests a desktop against the foundation selected by its
-configuration and
-active AMI. It creates an isolated retained EFS workspace and desktop, each named
+configuration. It selects and pins an AMI for the test checkout, then creates an
+isolated retained EFS workspace and desktop, each named
 `e2e-desktopctl-<random ID>`, for this checkout's GitHub origin (or an explicit
 `--repo owner/desktopctl`). It does not use `eos-dev`, build AMIs,
 or create/destroy shared foundation infrastructure. These tests incur AWS costs.
@@ -10,8 +10,7 @@ or create/destroy shared foundation infrastructure. These tests incur AWS costs.
 For a ca-central-1 setup with a resolving desktop DNS zone, use the named XDG
 config and the SSH scenario. It needs no separate bridgectl binary and cleans
 up after success. The runner uses direct SSH and cannot test `--no-dns`
-desktops, whose hostname is only the short desktop ID. Set
-`desktop.active_ami.ca-central-1` in the config before running it:
+desktops, whose hostname is only the short desktop ID:
 
 ```bash
 scripts/e2e.sh --config ~/.config/desktopctl/config-prod-ca-central-1.yaml \
@@ -38,6 +37,18 @@ ownership checks described below. Run them against a disposable configured
 foundation with a current AMI and working Codex and Claude credentials. Each
 new scenario creates its own desktop and workspace; it cleans up after success
 and retains both on failure for diagnosis.
+
+The runner searches available `desktopctl-v*` EBS/HVM x86_64 AMIs owned by the
+current account or the configured public AMI publisher in the selected region.
+When the checkout is clean and `internal/version/version.go` contains a semantic
+version, it chooses the newest AMI whose visible `DesktopctlVersion` tag matches
+that version exactly. A dirty checkout or one without a semantic version chooses
+the most recently created available desktopctl AMI, regardless of version. If no
+matching AMI is visible, the run fails before creating cloud resources. The
+selected AMI ID is saved in the state file and passed to `desktopctl create` via
+`--ami`, so config `desktop.active_ami` does not change the test image. Reuse of
+an incomplete run keeps the saved AMI ID; daily tests refuse a previously created
+desktop whose old runner state lacks an AMI pin.
 
 ```bash
 make build

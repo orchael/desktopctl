@@ -28,6 +28,7 @@ var scripts embed.FS
 type executor func(context.Context, string, []string, []byte) ([]byte, error)
 
 var runCommand executor = execute
+var resolveAMI = resolveSmokeAMI
 
 // Do not include captured stderr/stdout in errors: providers may print auth.
 func execute(ctx context.Context, program string, args []string, input []byte) ([]byte, error) {
@@ -241,6 +242,17 @@ func run(ctx context.Context, args []string) error {
 		if err = validateScenarioSSHKey(s); err != nil {
 			return err
 		}
+		if !s.DesktopCreated && s.AMIID == "" {
+			selected, reason, e := resolveAMI(ctx, s.Region, s.Profile, s.Config, runCommand)
+			if e != nil {
+				return e
+			}
+			s.AMIID = selected
+			if err = s.save(); err != nil {
+				return err
+			}
+			logStage("selected AMI " + selected + " (" + reason + ")")
+		}
 	}
 	logStage("state " + s.Path + "; workspace " + s.Name)
 	c := &cli{binary: *binary, state: s, exec: runCommand}
@@ -262,6 +274,9 @@ func run(ctx context.Context, args []string) error {
 	if *reuse != "" {
 		if (!s.WorkspaceCreated && !s.WorkspaceCreateAttempted) || s.DesktopTerminated || s.WorkspaceDeleted {
 			return errors.New("state has no reusable desktop/workspace")
+		}
+		if s.DesktopCreated && s.AMIID == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
+			return errors.New("daily smoke test cannot reuse a desktop without a pinned AMI in its runner state")
 		}
 		if !s.DesktopCreated && *scenario == "codex-auth" && *bridge == "" {
 			return errors.New("--bridgectl-binary is required when resuming a workspace to create its desktop")
@@ -422,7 +437,7 @@ func recoverDesktop(ctx context.Context, c *cli, s *state) error {
 		if candidate.DesktopName != s.Name || candidate.Environment != s.Environment {
 			continue
 		}
-		if found != nil || candidate.DesktopID == "" || candidate.WorkspaceID != s.WorkspaceID || candidate.WorkspaceName != s.Name || candidate.GitHubOwner != s.Owner || !sameRepo(candidate.Repos, s.Repo) || !createdDuringRun(candidate.CreatedAt, s.StartedAt) || candidate.State == store.StateTerminated {
+		if found != nil || candidate.DesktopID == "" || candidate.WorkspaceID != s.WorkspaceID || candidate.WorkspaceName != s.Name || candidate.GitHubOwner != s.Owner || !sameRepo(candidate.Repos, s.Repo) || (s.AMIID != "" && candidate.AMIID != s.AMIID) || !createdDuringRun(candidate.CreatedAt, s.StartedAt) || candidate.State == store.StateTerminated {
 			return errors.New("desktop name collision does not identify one live desktop created for this runner workspace")
 		}
 		copy := candidate
@@ -445,8 +460,11 @@ func recoverDesktop(ctx context.Context, c *cli, s *state) error {
 }
 
 func createDesktop(ctx context.Context, c *cli, s *state) error {
+	if s.AMIID == "" {
+		return errors.New("smoke desktop requires a resolved AMI before creation")
+	}
 	logStage("create desktop " + s.Name)
-	args := []string{"create", "--env", s.Environment, "--name", s.Name, "--github-owner", s.Owner, "--workspace-mode", "efs", "--workspace-name", s.Name, "--repo", s.Repo, "--instance-type", "m7i.large", "--json"}
+	args := []string{"create", "--env", s.Environment, "--name", s.Name, "--github-owner", s.Owner, "--workspace-mode", "efs", "--workspace-name", s.Name, "--repo", s.Repo, "--instance-type", "m7i.large", "--ami", s.AMIID, "--json"}
 	if s.NoDNS {
 		args = append(args, "--no-dns")
 	}

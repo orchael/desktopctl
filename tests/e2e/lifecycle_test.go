@@ -36,13 +36,15 @@ func (f *fakeCloud) DeleteWorkspace(context.Context, string) error {
 
 func fixture(t *testing.T) (*state, *fakeCloud) {
 	t.Helper()
-	s := &state{Version: 1, RunID: "0123456789abcdef", Name: "e2e-desktopctl-0123456789abcdef", Environment: "dev", Owner: "orchael", Repo: "orchael/desktopctl", DesktopID: "d-test", WorkspaceID: "ws-test", AccessPointID: "fsap-test", WorkspaceCreated: true, DesktopCreated: true, Path: t.TempDir() + "/state.json"}
-	f := &fakeCloud{w: store.Workspace{WorkspaceID: s.WorkspaceID, WorkspaceName: s.Name, WorkspaceMode: "efs", Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}, EFSAccessPointID: s.AccessPointID, AttachedDesktopID: s.DesktopID}, d: store.Desktop{DesktopID: s.DesktopID, DesktopName: s.Name, WorkspaceName: s.Name, WorkspaceID: s.WorkspaceID, Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}}}
+	s := &state{Version: 1, RunID: "0123456789abcdef", Name: "e2e-desktopctl-0123456789abcdef", Environment: "dev", Owner: "orchael", Repo: "orchael/desktopctl", AMIID: "ami-0123456789abcdef0", DesktopID: "d-test", WorkspaceID: "ws-test", AccessPointID: "fsap-test", WorkspaceCreated: true, DesktopCreated: true, Path: t.TempDir() + "/state.json"}
+	f := &fakeCloud{w: store.Workspace{WorkspaceID: s.WorkspaceID, WorkspaceName: s.Name, WorkspaceMode: "efs", Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}, EFSAccessPointID: s.AccessPointID, AttachedDesktopID: s.DesktopID}, d: store.Desktop{AMIID: s.AMIID, DesktopID: s.DesktopID, DesktopName: s.Name, WorkspaceName: s.Name, WorkspaceID: s.WorkspaceID, Environment: s.Environment, GitHubOwner: s.Owner, Repos: []string{s.Repo}}}
 	return s, f
 }
 
 func TestLegacyStateCanStillBeCleanedUp(t *testing.T) {
 	s, f := fixture(t)
+	s.AMIID = ""
+	f.d.AMIID = ""
 	s.Name = "e2e-ai-desktops-" + s.RunID
 	s.Repo = "orchael/ai-desktops"
 	f.w.WorkspaceName = s.Name
@@ -136,6 +138,7 @@ func TestCleanupRefusesUnownedOrChangedResources(t *testing.T) {
 		func(_ *state, f *fakeCloud) { f.w.EFSAccessPointID = "fsap-someone-else" },
 		func(_ *state, f *fakeCloud) { f.w.AttachedDesktopID = "d-another" },
 		func(_ *state, f *fakeCloud) { f.d.WorkspaceID = "ws-another" },
+		func(_ *state, f *fakeCloud) { f.d.AMIID = "ami-00000000000000000" },
 	} {
 		s, f := fixture(t)
 		mutation(s, f)

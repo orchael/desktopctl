@@ -89,6 +89,26 @@ func TestFailedCreateNeverRecordsUnrelatedDesktop(t *testing.T) {
 	}
 }
 
+func TestCreateDesktopPassesPinnedAMI(t *testing.T) {
+	s, _ := fixture(t)
+	s.DesktopCreated = false
+	s.DesktopID = ""
+	var createArgs []string
+	c := &cli{binary: "test-cli", state: s, exec: func(_ context.Context, _ string, args []string, _ []byte) ([]byte, error) {
+		if args[0] == "create" {
+			createArgs = args
+		}
+		return nil, errors.New("fixture unavailable")
+	}}
+	_ = createDesktop(context.Background(), c, s)
+	for i, arg := range createArgs {
+		if arg == "--ami" && i+1 < len(createArgs) && createArgs[i+1] == s.AMIID {
+			return
+		}
+	}
+	t.Fatalf("create did not receive pinned AMI %s: %v", s.AMIID, createArgs)
+}
+
 func TestWorkspaceCreateFailureRecoversOwnedWorkspace(t *testing.T) {
 	s, owned := fixture(t)
 	s.StartedAt = "2026-01-01T00:00:00Z"
@@ -315,6 +335,7 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 		f.events = append(f.events, "desktop-create")
 		f.noDNS = strings.Contains(strings.Join(args, " "), "--no-dns")
 		f.d = store.Desktop{DesktopID: "d-created", DesktopName: argValue(args, "--name"), WorkspaceID: f.w.WorkspaceID, WorkspaceName: f.w.WorkspaceName, Environment: "dev", GitHubOwner: f.w.GitHubOwner, Repos: f.w.Repos, State: store.StateReady, SSHTarget: "ubuntu@test.example", CreatedAt: "9999-12-31T00:00:00Z"}
+		f.d.AMIID = argValue(args, "--ami")
 		f.w.AttachedDesktopID = f.d.DesktopID
 		if f.fail == "create" {
 			return nil, errors.New("partial create failure")
@@ -338,6 +359,7 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 }
 
 func TestCommandFlowSSHLogin(t *testing.T) {
+	stubSmokeAMI(t)
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
 	key := filepath.Join(dir, "key")
@@ -364,6 +386,7 @@ func TestCommandFlowSSHLogin(t *testing.T) {
 }
 
 func TestCommandFlow(t *testing.T) {
+	stubSmokeAMI(t)
 	for _, tt := range []struct {
 		name, fail string
 		keep       bool
@@ -432,6 +455,15 @@ func TestCommandFlow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func stubSmokeAMI(t *testing.T) {
+	t.Helper()
+	previous := resolveAMI
+	resolveAMI = func(context.Context, string, string, string, executor) (string, string, error) {
+		return "ami-0123456789abcdef0", "test fixture", nil
+	}
+	t.Cleanup(func() { resolveAMI = previous })
 }
 
 func TestInvalidOptionsHaveNoSideEffects(t *testing.T) {
