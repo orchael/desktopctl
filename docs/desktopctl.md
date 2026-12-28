@@ -464,7 +464,15 @@ with nested virtualization disabled, the desktop stack
 configures native AWS `hibernate` interruption behavior. Unsupported types, Linux instances with 150 GiB RAM or more, and
 nested-virtualization desktops use `stop`, preserving disk but losing RAM.
 Freshly baked and untagged AMIs use `stop` until a live stop/start test proves
-process preservation and the operator marks the AMI verified. Sufficient
+process preservation and the operator marks both the owner tag and the shared
+tag verified on each AMI:
+
+```bash
+aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true Key=ec2:SharedTag/HibernationVerified,Value=true
+```
+
+Setting only `HibernationVerified=true` leaves a newly built image unverified
+because the shared tag remains `false` and takes precedence. Sufficient
 encrypted root storage remains a prerequisite.
 
 AWS handles hibernation without a desktop listener and controls automatic resume
