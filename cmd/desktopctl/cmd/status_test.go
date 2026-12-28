@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -16,6 +17,34 @@ func TestStatusCmd_refreshDNSFlagRegistered(t *testing.T) {
 	}
 	if flag.DefValue != "false" {
 		t.Fatalf("refresh-dns default = %q, want false", flag.DefValue)
+	}
+}
+
+func TestStatusPreservesStoppedSpotUnparkFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // A preserved failure must not require an EC2 request to reconcile.
+	s := store.NewInMemoryStore()
+	const id = "d-0123abcd"
+	const failure = "unpark bootstrap failed"
+	if err := s.Create(context.Background(), &store.Desktop{
+		DesktopID: id, MarketType: store.MarketSpot, InstanceID: "i-123",
+		State: store.StateFailed, FailurePhase: "unpark", FailureMsg: failure,
+		StopReason: store.StopReasonUserRequest, StoppedAt: "2026-12-28T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileSpotDesktopState(ctx, s, d); err != nil {
+		t.Fatalf("status reconciled failed unpark: %v", err)
+	}
+	if d.State != store.StateFailed || d.FailurePhase != "unpark" || d.FailureMsg != failure || !shouldReplaceFailedUnparkInstance(d) {
+		t.Fatalf("status made failed unpark ineligible for unpark retry: %+v", d)
+	}
+	if d.State == store.StateStopped || d.State == store.StateReady {
+		t.Fatalf("status made failed unpark eligible for ordinary start: %+v", d)
 	}
 }
 
