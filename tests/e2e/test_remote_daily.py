@@ -1,12 +1,11 @@
-"""Offline checks for the remote daily smoke protocol and answer predicate."""
+"""Offline checks for the remote daily smoke protocol."""
 
 import importlib.util
 import os
 from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 SPEC = importlib.util.spec_from_file_location("remote_daily", Path(__file__).with_name("remote_daily.py"))
@@ -15,48 +14,30 @@ SPEC.loader.exec_module(DAILY)
 
 
 class DailyRemoteTest(unittest.TestCase):
-    def test_provider_challenge_cannot_be_answered_by_wrapped_echo(self):
+    def test_provider_challenge_does_not_contain_answer(self):
         prompt, marker = DAILY.provider_challenge()
         self.assertNotIn(marker, prompt)
-        wrapped_echo = ("provider> " + prompt.replace(" and ", "\nand ")).encode()
-        self.assertFalse(DAILY.provider_answered(wrapped_echo, marker))
 
-    def test_provider_answer_written_before_exit_is_accepted(self):
+    def test_codex_session_requires_exact_live_answer_and_stops_bridge(self):
+        session_id = "12345678-1234-1234-1234-123456789abc"
         marker = "DAILY_SMOKE_finished"
-        process = subprocess.Popen(
-            [sys.executable, "-c", "print('" + marker + "')"],
-            stdout=subprocess.PIPE,
-        )
-        try:
-            process.wait(timeout=2)
-            DAILY.await_provider_answer(process, marker, timeout=1)
-        finally:
-            process.stdout.close()
-
-    def test_provider_answer_requires_actual_answer(self):
-        marker = "DAILY_SMOKE_123"
-        prompt = ("Reply with exactly this token and no other text: " + marker + "\n").encode()
-        self.assertFalse(DAILY.provider_answered(prompt, marker))
-        self.assertFalse(DAILY.provider_answered(marker.encode(), marker))
-        self.assertFalse(DAILY.provider_answered((marker + " extra\n").encode(), marker))
-        self.assertTrue(DAILY.provider_answered(prompt + (marker + "\n").encode(), marker))
-        event = b'{"type":"item.completed","item":{"type":"agent_message","text":"DAILY_SMOKE_123"}}\n'
-        self.assertTrue(DAILY.provider_answered(event, marker))
-        self.assertFalse(DAILY.provider_answered(event, "DAILY_SMOKE_456"))
-
-    def test_split_token_with_trailing_text_is_rejected(self):
-        marker = "DAILY_SMOKE_partial"
-        script = (
-            "import sys,time; sys.stdout.write('" + marker + "'); sys.stdout.flush(); "
-            "time.sleep(0.05); sys.stdout.write(' extra\\n'); sys.stdout.flush()"
-        )
-        process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
-        try:
-            with self.assertRaises(RuntimeError):
-                DAILY.await_provider_answer(process, marker, timeout=1)
-            process.wait(timeout=2)
-        finally:
-            process.stdout.close()
+        for answer, expected_success in ((marker + "\n", True), (marker + " extra\n", False)):
+            with self.subTest(answer=answer):
+                bridge_calls = [
+                    ("Session " + session_id + " started in structured mode.\n").encode(),
+                    session_id.encode(), b"stopped",
+                ]
+                with mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", marker)), \
+                     mock.patch.object(DAILY, "command", side_effect=bridge_calls) as bridge, \
+                     mock.patch.object(DAILY.subprocess, "run", return_value=SimpleNamespace(
+                         returncode=0, stdout=answer.encode())):
+                    if expected_success:
+                        DAILY.provider_session("codex", Path("/workspace/desktopctl"))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            DAILY.provider_session("codex", Path("/workspace/desktopctl"))
+                    self.assertEqual(bridge.call_args_list[-1].args[0],
+                                     ["bridgectl", "session", "stop", session_id])
 
     def test_pilot_reply_uses_matching_request_id(self):
         reader, writer = os.pipe()
