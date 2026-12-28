@@ -37,7 +37,9 @@ noVNC AMI with `--base-ami`. The bake defaults to an `m6i.2xlarge` builder; set
 Packer tags new images `HibernationVerified=false`; `desktopctl ami build`
 then adds `ec2:SharedTag/BridgeVersion` and
 `ec2:SharedTag/HibernationVerified=false` to each resulting AMI before recording
-or activating it. Shared tags cannot be applied to snapshots. First launch an on-demand
+or activating it. Public builds keep every regional image private until those
+shared tags are visible, then grant public launch permission. Shared tags cannot
+be applied to snapshots. First launch an on-demand
 desktop from the image and confirm a live stop/start preserves the same in-memory
 process. Then set both AMI tags to `true` with
 `aws ec2 create-tags --resources <ami-id> --tags Key=HibernationVerified,Value=true Key=ec2:SharedTag/HibernationVerified,Value=true`

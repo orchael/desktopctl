@@ -439,6 +439,9 @@ func TestRunPassesEmptyCopyRegions(t *testing.T) {
 	if !strings.Contains(string(args), "ami_regions=[]") {
 		t.Errorf("single-region build must pass an empty copy list: %s", args)
 	}
+	if !strings.Contains(string(args), "ami_public=false") {
+		t.Errorf("private build must override a public vars-file setting: %s", args)
+	}
 }
 
 func TestPackerBuildLogPath(t *testing.T) {

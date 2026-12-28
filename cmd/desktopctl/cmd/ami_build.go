@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -410,7 +411,8 @@ func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions
 		fmt.Fprintf(os.Stderr, "Packer build subnet: %s\n", subnetID)
 	}
 
-	if err := packer.Run(ctx, packerDir, varsFile, region, cfg.AWS.Profile, regions[1:], baseAMI, version.Version, version.DesktopWebVersion, novncDesktopVersion, subnetID, amiPublic, os.Stderr, candidate); err != nil {
+	// Keep all regional copies private until their shared metadata is visible.
+	if err := packer.Run(ctx, packerDir, varsFile, region, cfg.AWS.Profile, regions[1:], baseAMI, version.Version, version.DesktopWebVersion, novncDesktopVersion, subnetID, false, os.Stderr, candidate); err != nil {
 		return nil, "", fmt.Errorf("packer build in %s: %w", region, err)
 	}
 	manifest, err := packer.ParseManifest(filepath.Join(packerDir, "manifest.json"))
@@ -426,10 +428,21 @@ func buildAMIForRegions(ctx context.Context, packerDir, varsFile string, regions
 	if err != nil {
 		return nil, "", err
 	}
-	if err := publishSharedAMIMetadata(ctx, regions, amiIDs); err != nil {
+	if err := finalizeAMIVisibility(ctx, regions, amiIDs, amiPublic, publishSharedAMIMetadata, publishPublicAMIs); err != nil {
 		return nil, "", err
 	}
 	return amiIDs, novncDesktopVersion, nil
+}
+
+func finalizeAMIVisibility(ctx context.Context, regions []string, amiIDs map[string]string, public bool,
+	tag, publish func(context.Context, []string, map[string]string) error) error {
+	if err := tag(ctx, regions, amiIDs); err != nil {
+		return err
+	}
+	if public {
+		return publish(ctx, regions, amiIDs)
+	}
+	return nil
 }
 
 // Packer applies its tags to both AMIs and snapshots, but ec2:SharedTag/ keys
@@ -452,6 +465,42 @@ func publishSharedAMIMetadata(ctx context.Context, regions []string, amiIDs map[
 		}
 		if _, err := ec2.NewFromConfig(awsCfg).CreateTags(ctx, input); err != nil {
 			return fmt.Errorf("publish shared tags for AMI %s in %s: %w", amiID, region, err)
+		}
+		for attempt := 0; ; attempt++ {
+			verified, verifyErr := awsx.DescribeAMI(ctx, awsCfg, amiID)
+			if verifyErr == nil && verified.ID == amiID &&
+				verified.Tags["ec2:SharedTag/BridgeVersion"] == info.Tags["BridgeVersion"] &&
+				verified.Tags["ec2:SharedTag/HibernationVerified"] == "false" {
+				break
+			}
+			if attempt == 4 {
+				return fmt.Errorf("shared tags for AMI %s in %s are not visible after publication: %v", amiID, region, verifyErr)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	return nil
+}
+
+func publishPublicAMIs(ctx context.Context, regions []string, amiIDs map[string]string) error {
+	for _, region := range regions {
+		amiID := amiIDs[region]
+		awsCfg, err := awsx.LoadConfig(ctx, region, cfg.AWS.Profile)
+		if err != nil {
+			return fmt.Errorf("load AWS config to publish AMI %s in %s: %w", amiID, region, err)
+		}
+		_, err = ec2.NewFromConfig(awsCfg).ModifyImageAttribute(ctx, &ec2.ModifyImageAttributeInput{
+			ImageId: aws.String(amiID),
+			LaunchPermission: &ec2types.LaunchPermissionModifications{Add: []ec2types.LaunchPermission{
+				{Group: ec2types.PermissionGroupAll},
+			}},
+		})
+		if err != nil {
+			return fmt.Errorf("publish AMI %s in %s after shared-tag verification: %w", amiID, region, err)
 		}
 	}
 	return nil

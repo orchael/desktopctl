@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,6 +38,46 @@ func TestPublicAMIBuildSkipsStoreAndConfig(t *testing.T) {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("public build output missing %q: %s", want, output.String())
 		}
+	}
+}
+
+func TestFinalizeAMIVisibility(t *testing.T) {
+	ctx := context.Background()
+	regions := []string{"us-east-1", "us-west-2"}
+	ids := map[string]string{"us-east-1": "ami-one", "us-west-2": "ami-two"}
+	tests := []struct {
+		name    string
+		public  bool
+		tagErr  error
+		want    string
+		wantErr bool
+	}{
+		{name: "private", want: "tag"},
+		{name: "public", public: true, want: "tag,publish"},
+		{name: "tag failure leaves public images private", public: true, tagErr: errors.New("tag failed"), want: "tag", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			tag := func(_ context.Context, gotRegions []string, gotIDs map[string]string) error {
+				if !reflect.DeepEqual(gotRegions, regions) || !reflect.DeepEqual(gotIDs, ids) {
+					t.Fatal("tag received unexpected regions or AMI IDs")
+				}
+				calls = append(calls, "tag")
+				return tt.tagErr
+			}
+			publish := func(_ context.Context, gotRegions []string, gotIDs map[string]string) error {
+				if !reflect.DeepEqual(gotRegions, regions) || !reflect.DeepEqual(gotIDs, ids) {
+					t.Fatal("publish received unexpected regions or AMI IDs")
+				}
+				calls = append(calls, "publish")
+				return nil
+			}
+			err := finalizeAMIVisibility(ctx, regions, ids, tt.public, tag, publish)
+			if (err != nil) != tt.wantErr || strings.Join(calls, ",") != tt.want {
+				t.Fatalf("calls=%v err=%v; want calls=%s error=%v", calls, err, tt.want, tt.wantErr)
+			}
+		})
 	}
 }
 
