@@ -1045,6 +1045,8 @@ desktopctl start d-a1b2c3d4
 
 `stop` checks the live EC2 hibernation configuration. When enabled, it writes RAM to the encrypted root EBS volume; `start` resumes running processes, typically in 30–60 seconds. Instances without hibernation configured power-stop, retaining EBS files but losing RAM and running processes. Spot instances require available capacity to start, and only AWS can resume a Spot instance it hibernated after an interruption.
 
+If an `unpark` bootstrap fails after EC2 launches the instance, `stop` can still stop that instance. The desktop record remains `failed` with its original unpark error so `unpark` can retry the restore; `status` shows when the instance was stopped.
+
 For an EFS-backed desktop that will be idle longer, preview with
 `desktopctl park <id> --dry-run`, then run `desktopctl park <id>` and later
 `desktopctl unpark <id>`.
