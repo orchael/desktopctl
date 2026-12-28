@@ -375,6 +375,75 @@ func TestRestoreKeepsPreinstalledBridgeVersionFromSavedUserData(t *testing.T) {
 	}
 }
 
+func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewInMemoryStore()
+	d, _ := parkedFixture()
+	d.State = store.StateRestoring
+	d.UnparkOperationToken = "owner"
+	boot := &provision.BootstrapConfig{DesktopID: d.DesktopID, AWSRegion: "us-east-2", WorkspaceMode: workspaceModeEFS, WorkspaceName: d.WorkspaceName, EFSAccessPointID: "fsap-1", BridgePackageVersion: "1.8.0"}
+	raw, err := json.Marshal(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{"amiId": "ami-old", "workspaceEFSAccessPointId": "fsap-1"}}
+	if err := s.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &restoreAMIOverride{ID: "ami-new", BridgePackageVersion: "1.13.2"}
+	config, err := restoreStackConfigWithOptions(d, nil, replacement, "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud, err := decodedUserData(config["userDataBase64"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config["amiId"] != replacement.ID || config["replaceInstanceOnRestore"] != "true" || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+		t.Fatal("replacement AMI and its bridge version were not used for retry")
+	}
+	if err := saveRestoredAMI(ctx, s, d, replacement); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Get(ctx, d.DesktopID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.AMIID != replacement.ID || saved.RestoreSpec.Config["amiId"] != replacement.ID {
+		t.Fatal("replacement AMI was not saved")
+	}
+	config, err = restoreStackConfig(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud, err = decodedUserData(config["userDataBase64"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config["amiId"] != replacement.ID || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+		t.Fatal("saved retry lost replacement AMI bridge version")
+	}
+	saved.UnparkOperationToken = "other-owner"
+	if err := s.Update(ctx, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRestoredAMI(ctx, s, d, replacement); !errors.Is(err, store.ErrStateConflict) {
+		t.Fatalf("stale restore changed AMI: %v", err)
+	}
+}
+
+func TestUnparkAMIOverrideRejectsIncompleteAndLegacy(t *testing.T) {
+	d, _ := parkedFixture()
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: `{"DesktopID":"d-0123abcd","WorkspaceMode":"efs","WorkspaceName":"factory","EFSAccessPointID":"fsap-1"}`, Config: map[string]string{"workspaceEFSAccessPointId": "fsap-1"}}
+	if _, err := restoreStackConfigWithOptions(d, nil, &restoreAMIOverride{ID: "ami-new"}, ""); err == nil {
+		t.Fatal("replacement without bridge version accepted")
+	}
+	d.RestoreSpec.Version = 2
+	if _, err := restoreStackConfigWithOptions(d, nil, &restoreAMIOverride{ID: "ami-new", BridgePackageVersion: "1.13.2"}, ""); err == nil {
+		t.Fatal("legacy restore accepted replacement AMI")
+	}
+}
+
 func TestRestoreAndStatusUsePersistedAgentSourceAfterSwitch(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		for _, agentPath := range []string{"/new-agent", ""} {
