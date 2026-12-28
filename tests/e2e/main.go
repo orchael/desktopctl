@@ -22,7 +22,7 @@ import (
 	"github.com/orchael/desktopctl/internal/store"
 )
 
-//go:embed remote_codex.py
+//go:embed remote_codex.py remote_daily.py
 var scripts embed.FS
 
 type executor func(context.Context, string, []string, []byte) ([]byte, error)
@@ -136,7 +136,7 @@ func run(ctx context.Context, args []string) error {
 	reuse := flags.String("reuse", "", "reuse resources from this runner's state file")
 	clean := flags.String("cleanup", "", "terminate/delete only resources owned by this runner state file")
 	keep := flags.Bool("keep", false, "retain desktop and workspace after success (failures always retain)")
-	scenario := flags.String("scenario", "codex-auth", "scenario to run (ssh-login or codex-auth)")
+	scenario := flags.String("scenario", "codex-auth", "scenario to run (ssh-login, codex-auth, daily-components, or daily-lifecycle)")
 	timeout := flags.Duration("timeout", 30*time.Minute, "maximum time for create/readiness/scenario; cleanup gets a separate 15 minutes")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -147,7 +147,7 @@ func run(ctx context.Context, args []string) error {
 	if *reuse != "" && *clean != "" {
 		return errors.New("--reuse and --cleanup are mutually exclusive")
 	}
-	if *scenario != "codex-auth" && *scenario != "ssh-login" {
+	if *scenario != "codex-auth" && *scenario != "ssh-login" && *scenario != "daily-components" && *scenario != "daily-lifecycle" {
 		return fmt.Errorf("unknown scenario %q", *scenario)
 	}
 	if *scenario == "codex-auth" && *reuse == "" && *clean == "" && *bridge == "" {
@@ -527,6 +527,12 @@ func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
 	}
 	if scenario == "codex-auth" {
 		return codexScenario(ctx, c, host)
+	}
+	if scenario == "daily-components" {
+		return dailyComponents(ctx, c, host)
+	}
+	if scenario == "daily-lifecycle" {
+		return dailyLifecycle(ctx, c, host)
 	}
 	if scenario == "ssh-login" {
 		logStage("verify SSH login and desktop identity")

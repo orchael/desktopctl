@@ -1,0 +1,38 @@
+"""Offline checks for the remote daily smoke protocol and answer predicate."""
+
+import importlib.util
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+
+SPEC = importlib.util.spec_from_file_location("remote_daily", Path(__file__).with_name("remote_daily.py"))
+DAILY = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(DAILY)
+
+
+class DailyRemoteTest(unittest.TestCase):
+    def test_provider_answer_requires_actual_answer(self):
+        marker = "DAILY_SMOKE_123"
+        prompt = ("Reply with exactly this token and no other text: " + marker + "\n").encode()
+        self.assertFalse(DAILY.provider_answered(prompt, marker))
+        self.assertTrue(DAILY.provider_answered(prompt + (marker + "\n").encode(), marker))
+        event = b'{"type":"item.completed","item":{"type":"agent_message","text":"DAILY_SMOKE_123"}}\n'
+        self.assertTrue(DAILY.provider_answered(event, marker))
+        self.assertFalse(DAILY.provider_answered(event, "DAILY_SMOKE_456"))
+
+    def test_pilot_reply_uses_matching_request_id(self):
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"pilot"}}}\n')
+            os.write(writer, b'{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"browser_start"}]}}\n')
+            with os.fdopen(reader, "rb") as stdout:
+                result = DAILY.mcp_reply(SimpleNamespace(stdout=stdout), 2, timeout=1)
+            self.assertEqual(result["tools"][0]["name"], "browser_start")
+        finally:
+            os.close(writer)
+
+
+if __name__ == "__main__":
+    unittest.main()

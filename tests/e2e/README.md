@@ -31,6 +31,49 @@ bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
   --bridgectl-binary /tmp/bridgectl-e2e --scenario codex-auth
 ```
 
+## Daily workflow smoke tests
+
+These opt-in scenarios use the same isolated desktop and EFS workspace
+ownership checks described below. Run them against a disposable configured
+foundation with a current AMI and working Codex and Claude credentials. Each
+new scenario creates its own desktop and workspace; it cleans up after success
+and retains both on failure for diagnosis.
+
+```bash
+make build
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-components --timeout 45m
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
+```
+
+`daily-components` checks the local operator prerequisites, desktop and
+workspace listing/status, AMI listing, HTTPS desktop URL, doctor, park preview,
+DNS delegation when enabled, and the companion app URL. It uses an SSH tunnel
+to check agent status, providers and sessions, starts and stops an isolated echo
+session through `desktopctl agent`, then runs remote probes for cloud-init,
+noVNC, desktop-web, Docker, Git, Node, Go, Python, uv, tmux, nvim, Helm,
+bridgectl health and provider inventory, Codex, Claude, OpenCode, Gemini, and
+Pilot registration. It opens Pilot's MCP stdio transport and lists tools. It
+starts real Codex and Claude sessions through bridgectl and requires an exact
+answer token, then reloads the fixture desktop's secrets and checks that the
+Bridge service recovers. Agent output and credentials are never saved or printed
+by the runner. Model calls can incur provider charges.
+
+`daily-lifecycle` writes a run-specific marker to its EFS workspace, stops and
+starts the desktop, checks the marker, then parks and unparks the desktop and
+checks the marker again. The park step deliberately releases the fixture's root
+disk; use this scenario only with the runner's own disposable fixture. The
+runner removes the marker after a successful unpark. A failure retains resources
+and prints the state-file path for inspection and explicit cleanup.
+
+These scenarios cover the everyday desktopctl workflows and runtime components.
+Foundation setup/destruction, AMI publication/deletion, desktop purge, and
+workspace deletion are administrative operations; the runner's existing
+provision/cleanup path exercises safe creation and deletion of its own fixture.
+The `codex-auth` scenario separately checks account-auth persistence and session
+behavior across `secrets reload`.
+
 Prerequisites are the normal configured CLI/AWS/Pulumi access, access to
 this repository with the configured GitHub secret, an SSH key authorized on
 new desktops, and a configured agent secret containing usable `CODEX_AUTH`
