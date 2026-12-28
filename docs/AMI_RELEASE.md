@@ -57,7 +57,7 @@ cp -a packer ansible "$stage/"
 cp -a internal/provision "$stage/internal/"
 sed -i '/^[[:space:]]*galaxy_file[[:space:]]*=/d; /^[[:space:]]*galaxy_force_install[[:space:]]*=/d' \
   "$stage/packer/ubuntu-desktop.pkr.hcl"
-ansible-galaxy collection install --no-deps -p /tmp/desktopctl-collections \
+ansible-galaxy collection install --force --no-deps -p /tmp/desktopctl-collections \
   git+https://github.com/ansible-collections/ansible.posix.git,31376a3ee6bda4ff735ce43bf76e808a6593873f \
   git+https://github.com/ansible-collections/community.general.git,127e59a2da44c36ee875f4c9b4381834dfc9f867
 bin/desktopctl --config "$candidate_config" ami build \
@@ -94,10 +94,15 @@ cleanup. Cloud-init writes provider credentials to
 `/home/ubuntu/.config/bridgectl/agents.env`; the separate
 `~/.config/environment.d/desktop-secrets.conf` is not the provider credential
 file. Check whether the expected key names are present without displaying
-values, then inspect bridgectl service and provider errors locally. A version
-probe only proves that the binary is installed; it does not prove that a live
-provider session can answer. Keep a failed state as failed even when a later
-manual command succeeds, and run a fresh smoke scenario after fixing it.
+values, then inspect bridgectl service and provider errors locally. Check
+credential freshness as well as presence. The daily probe verifies Bridge
+provider inventory and Codex session lifecycle, then challenges Codex and
+Claude through their noninteractive CLIs. Bridge's interactive `--no-tty`
+attach emits terminal control data and is not a reliable line-oriented answer
+channel. Claude structured mode additionally requires an optional agent SDK
+that this AMI does not install. A binary version probe alone does not prove
+that a live provider can answer. Keep a failed state as failed even when a
+later manual command succeeds, and run a fresh smoke scenario after fixing it.
 
 ## 4. Promote the same image
 

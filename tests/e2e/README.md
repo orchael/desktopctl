@@ -66,8 +66,9 @@ session through `desktopctl agent`, then runs remote probes for cloud-init,
 noVNC, desktop-web, Docker, Git, Node, Go, Python, uv, tmux, nvim, Helm,
 bridgectl health and provider inventory, Codex, Claude, and OpenCode, and
 Pilot registration. It opens Pilot's MCP stdio transport and lists tools. It
-starts real Codex and Claude sessions through bridgectl and requires an exact
-answer token, then reloads the fixture desktop's secrets and checks that the
+starts and stops a Codex structured session through bridgectl, then requires
+exact answer tokens from the noninteractive Codex and Claude CLIs. It reloads
+the fixture desktop's secrets and checks that the
 Bridge service recovers. Agent output and credentials are never saved or printed
 by the runner. Model calls can incur provider charges.
 
