@@ -11,6 +11,50 @@ import (
 	"github.com/orchael/desktopctl/internal/version"
 )
 
+func TestSmokeCLIVersionRejectsStaleOrMalformedBinary(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		valid  bool
+	}{
+		{output: "desktopctl 0.11.1\n", valid: true},
+		{output: "desktopctl unversioned\n"},
+		{output: "other 0.11.1\n"},
+		{output: "desktopctl 0.11.1 extra\n"},
+	} {
+		got, err := smokeCLIVersion(context.Background(), func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
+			if program != "candidate-cli" || len(args) != 1 || args[0] != "version" {
+				t.Fatalf("unexpected CLI probe: %s %v", program, args)
+			}
+			return []byte(tc.output), nil
+		}, "candidate-cli")
+		if (err == nil) != tc.valid || (tc.valid && got != "0.11.1") {
+			t.Fatalf("output %q: version=%q error=%v", tc.output, got, err)
+		}
+	}
+}
+
+func TestSmokeCLIRevisionRequiresCleanMatchingBuildMetadata(t *testing.T) {
+	revision := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		metadata string
+		valid    bool
+	}{
+		{metadata: "build\tvcs.revision=" + revision + "\nbuild\tvcs.modified=false\n", valid: true},
+		{metadata: "build\tvcs.revision=" + revision + "\nbuild\tvcs.modified=true\n"},
+		{metadata: "build\tvcs.modified=false\n"},
+	} {
+		got, modified, err := smokeCLIRevision(context.Background(), func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
+			if program != "go" || strings.Join(args, " ") != "version -m candidate-cli" {
+				t.Fatalf("unexpected revision probe: %s %v", program, args)
+			}
+			return []byte(tc.metadata), nil
+		}, "candidate-cli")
+		if (err == nil && !modified && got == revision) != tc.valid {
+			t.Fatalf("metadata %q: revision=%q modified=%v error=%v", tc.metadata, got, modified, err)
+		}
+	}
+}
+
 func TestSmokeCheckoutVersion(t *testing.T) {
 	previous := version.Version
 	t.Cleanup(func() { version.Version = previous })

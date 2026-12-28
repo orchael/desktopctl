@@ -26,6 +26,12 @@ type state struct {
 	Profile                  string `json:"profile,omitempty"`
 	Region                   string `json:"region,omitempty"`
 	AMIID                    string `json:"ami_id,omitempty"`
+	Scenario                 string `json:"scenario,omitempty"`
+	TestVersion              string `json:"test_version,omitempty"`
+	TestRevision             string `json:"test_revision,omitempty"`
+	CLIVersion               string `json:"cli_version,omitempty"`
+	CLIRevision              string `json:"cli_revision,omitempty"`
+	ReleaseEligible          bool   `json:"release_eligible,omitempty"`
 	SSHKey                   string `json:"ssh_key"`
 	NoDNS                    bool   `json:"no_dns,omitempty"`
 	DesktopID                string `json:"desktop_id,omitempty"`
@@ -38,6 +44,14 @@ type state struct {
 	WorkspaceDeleted         bool   `json:"workspace_deleted"`
 	Result                   string `json:"result"`
 	Path                     string `json:"-"`
+}
+
+// Reusing a fixture cannot establish that an untouched AMI passes release smoke.
+// Persist the demotion before any further work so a later failure cannot leave
+// an eligible state behind.
+func (s *state) disableReleaseEligibility() error {
+	s.ReleaseEligible = false
+	return s.save()
 }
 
 func (s *state) save() error {

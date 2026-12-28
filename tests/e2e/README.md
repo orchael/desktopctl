@@ -64,7 +64,7 @@ DNS delegation when enabled, and the companion app URL. It uses an SSH tunnel
 to check agent status, providers and sessions, starts and stops an isolated echo
 session through `desktopctl agent`, then runs remote probes for cloud-init,
 noVNC, desktop-web, Docker, Git, Node, Go, Python, uv, tmux, nvim, Helm,
-bridgectl health and provider inventory, Codex, Claude, OpenCode, Gemini, and
+bridgectl health and provider inventory, Codex, Claude, and OpenCode, and
 Pilot registration. It opens Pilot's MCP stdio transport and lists tools. It
 starts real Codex and Claude sessions through bridgectl and requires an exact
 answer token, then reloads the fixture desktop's secrets and checks that the

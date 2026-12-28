@@ -43,7 +43,7 @@ func TestScenarioRejectsSSHKeyDifferentFromConfigBeforeCloudCalls(t *testing.T) 
 	overrideKey := filepath.Join(dir, "override-key")
 	configFile := filepath.Join(dir, "config.yaml")
 	for path, data := range map[string]string{configuredKey: "configured", overrideKey: "different", configFile: "desktop:\n  ssh_key_path: " + configuredKey + "\n"} {
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -375,12 +375,16 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 
 func TestCommandFlowSSHLogin(t *testing.T) {
 	stubSmokeAMI(t)
+	resolveAMI = func(context.Context, string, string, string, string) (string, error) {
+		t.Fatal("explicit AMI unexpectedly used discovery")
+		return "", nil
+	}
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
 	key := filepath.Join(dir, "key")
 	stateFile := filepath.Join(dir, "state.json")
 	for path, data := range map[string]string{cfg: "aws:\n  region: ca-central-1\ndesktop:\n  ssh_key_path: " + key + "\n", key: "fixture key"} {
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -388,14 +392,14 @@ func TestCommandFlowSSHLogin(t *testing.T) {
 	previous := runCommand
 	runCommand = f.execute
 	t.Cleanup(func() { runCommand = previous })
-	if err := run(context.Background(), []string{"--cli", "test-cli", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login", "--no-dns"}); err != nil {
+	if err := run(context.Background(), []string{"--cli", "test-cli", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login", "--no-dns", "--ami", "ami-0123456789abcdef0"}); err != nil {
 		t.Fatal(err)
 	}
 	s, err := loadState(stateFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !f.noDNS || !s.NoDNS || !s.DesktopTerminated || !s.WorkspaceDeleted {
+	if !f.noDNS || !s.NoDNS || s.AMIID != "ami-0123456789abcdef0" || !s.DesktopTerminated || !s.WorkspaceDeleted {
 		t.Fatalf("SSH run did not use no-DNS creation and clean up: state=%+v events=%v", s, f.events)
 	}
 }
@@ -415,7 +419,7 @@ func TestCommandFlow(t *testing.T) {
 			binary := filepath.Join(dir, "bridgectl")
 			stateFile := filepath.Join(dir, "state.json")
 			for path, data := range map[string]string{cfg: "aws:\n  region: us-west-2\n  profile: e2e-profile\ndesktop:\n  ssh_key_path: " + key + "\n", key: "unused fixture key", binary: "\x7fELFfake"} {
-				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -484,10 +488,10 @@ func stubSmokeAMI(t *testing.T) {
 func TestLocalStateFileDoesNotChangeAMISelection(t *testing.T) {
 	dir := t.TempDir()
 	key, cfg, stateFile := filepath.Join(dir, "key"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.json")
-	if err := os.WriteFile(key, []byte("fixture key"), 0600); err != nil {
+	if err := os.WriteFile(key, []byte("fixture key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	previousCommand, previousResolver := runCommand, resolveAMI
@@ -517,10 +521,10 @@ func TestLocalStateFileDoesNotChangeAMISelection(t *testing.T) {
 func TestDailyPrerequisiteFailurePreventsProvisioning(t *testing.T) {
 	dir := t.TempDir()
 	key, cfg, stateFile := filepath.Join(dir, "key"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.json")
-	if err := os.WriteFile(key, []byte("fixture key"), 0600); err != nil {
+	if err := os.WriteFile(key, []byte("fixture key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	previousCommand, previousResolver := runCommand, resolveAMI
@@ -528,6 +532,15 @@ func TestDailyPrerequisiteFailurePreventsProvisioning(t *testing.T) {
 	runCommand = func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
 		if program == "git" && args[0] == "status" {
 			return nil, nil
+		}
+		if program == "git" && args[0] == "rev-parse" {
+			return []byte(strings.Repeat("a", 40) + "\n"), nil
+		}
+		if program == "go" && args[0] == "version" {
+			return []byte("build\tvcs.revision=" + strings.Repeat("a", 40) + "\nbuild\tvcs.modified=false\n"), nil
+		}
+		if program == "test-cli" && args[0] == "version" {
+			return []byte("desktopctl " + version.Version + "\n"), nil
 		}
 		if program == "test-cli" && args[0] == "check" {
 			return nil, errors.New("Packer unavailable")
@@ -578,13 +591,13 @@ func TestStateValidationAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
+	if info.Mode().Perm() != 0o600 {
 		t.Fatal(info.Mode())
 	}
 	if _, err = loadState(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("missing state accepted")
 	}
-	if err = os.WriteFile(s.Path, []byte("bad json"), 0600); err != nil {
+	if err = os.WriteFile(s.Path, []byte("bad json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = loadState(s.Path); err == nil {

@@ -27,8 +27,10 @@ var scripts embed.FS
 
 type executor func(context.Context, string, []string, []byte) ([]byte, error)
 
-var runCommand executor = execute
-var resolveAMI = resolveSmokeAMI
+var (
+	runCommand executor = execute
+	resolveAMI          = resolveSmokeAMI
+)
 
 // Do not include captured stderr/stdout in errors: providers may print auth.
 func execute(ctx context.Context, program string, args []string, input []byte) ([]byte, error) {
@@ -87,6 +89,7 @@ func (c *cli) call(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	return c.exec(ctx, c.binary, args, nil)
 }
+
 func (c *cli) Workspace(ctx context.Context, name string) (store.Workspace, error) {
 	var w store.Workspace
 	b, e := c.call(ctx, "workspace", "status", name, "--env", c.state.Environment, "--json")
@@ -95,6 +98,7 @@ func (c *cli) Workspace(ctx context.Context, name string) (store.Workspace, erro
 	}
 	return w, e
 }
+
 func (c *cli) Desktop(ctx context.Context, id string) (store.Desktop, error) {
 	var d store.Desktop
 	b, e := c.call(ctx, "status", id, "--json")
@@ -103,16 +107,19 @@ func (c *cli) Desktop(ctx context.Context, id string) (store.Desktop, error) {
 	}
 	return d, e
 }
+
 func (c *cli) Terminate(ctx context.Context, id string) error {
 	logStage("terminate " + id)
 	_, e := c.call(ctx, "terminate", id, "--force")
 	return e
 }
+
 func (c *cli) DeleteWorkspace(ctx context.Context, name string) error {
 	logStage("delete workspace " + name)
 	_, e := c.call(ctx, "workspace", "delete", name, "--env", c.state.Environment)
 	return e
 }
+
 func logStage(stage string) {
 	fmt.Fprintf(os.Stderr, "e2e %s: %s\n", time.Now().UTC().Format(time.RFC3339), stage)
 }
@@ -128,6 +135,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("e2e", flag.ContinueOnError)
 	binary := flags.String("cli", "./bin/desktopctl", "locally built desktopctl binary")
 	bridge := flags.String("bridgectl-binary", "", "locally built Linux amd64 bridgectl to install on the test desktop (required for a new run)")
+	ami := flags.String("ami", "", "exact candidate AMI ID to test on a new run")
 	configPath := flags.String("config", "", "desktopctl config (defaults to the XDG operator config)")
 	profile := flags.String("profile", "", "AWS profile override")
 	region := flags.String("region", "", "AWS region override")
@@ -155,6 +163,12 @@ func run(ctx context.Context, args []string) error {
 	if *scenario == "codex-auth" && *reuse == "" && *clean == "" && *bridge == "" {
 		return errors.New("--bridgectl-binary is required so new runs test the auth fix")
 	}
+	if *ami != "" && !regexp.MustCompile(`^ami-[0-9a-f]{8,17}$`).MatchString(*ami) {
+		return errors.New("--ami must be a valid AMI ID")
+	}
+	if (*scenario == "daily-components" || *scenario == "daily-lifecycle") && *bridge != "" {
+		return errors.New("daily release smoke cannot replace the AMI's bridgectl binary")
+	}
 	var s *state
 	var err error
 	var checkoutVersion, checkoutReason string
@@ -167,11 +181,29 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if *configPath != "" || *profile != "" || *region != "" || *statePath != "" || *repo != "" || *noDNS {
+		if *configPath != "" || *profile != "" || *region != "" || *statePath != "" || *repo != "" || *noDNS || *ami != "" {
 			return errors.New("reuse/cleanup use the persisted config/profile/region; do not override resource identity")
 		}
 		if *key != "" {
 			s.SSHKey = *key
+		}
+		if *reuse != "" && s.Scenario != "" && s.Scenario != *scenario {
+			return fmt.Errorf("runner state is for %s, not %s", s.Scenario, *scenario)
+		}
+		if *reuse != "" && s.ReleaseEligible {
+			checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
+			if checkoutVersion == "" || checkoutVersion != s.TestVersion {
+				return fmt.Errorf("release smoke reuse requires the same clean checkout version %s (found %s)", s.TestVersion, checkoutReason)
+			}
+			checkoutRevision, tagged := smokeCheckoutRevision(ctx, runCommand, checkoutVersion)
+			cliVersion, e := smokeCLIVersion(ctx, runCommand, *binary)
+			cliRevision, modified, revisionErr := smokeCLIRevision(ctx, runCommand, *binary)
+			if !tagged || checkoutRevision != s.TestRevision || e != nil || cliVersion != s.CLIVersion || cliVersion != checkoutVersion || revisionErr != nil || modified || cliRevision != s.CLIRevision || cliRevision != checkoutRevision {
+				return fmt.Errorf("release smoke reuse requires CLI version %s", checkoutVersion)
+			}
+			if err := s.disableReleaseEligibility(); err != nil {
+				return err
+			}
 		}
 	} else {
 		if *repo == "" {
@@ -222,6 +254,20 @@ func run(ctx context.Context, args []string) error {
 		}
 		// Snapshot cleanliness before a repository-local --state can make Git dirty.
 		checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
+		cliVersion := ""
+		checkoutRevision, cliRevision, tagged := "", "", false
+		if checkoutVersion != "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
+			cliVersion, err = smokeCLIVersion(ctx, runCommand, *binary)
+			if err != nil || cliVersion != checkoutVersion {
+				return fmt.Errorf("release smoke requires CLI version %s; rebuild --cli from this checkout", checkoutVersion)
+			}
+			checkoutRevision, tagged = smokeCheckoutRevision(ctx, runCommand, checkoutVersion)
+			var modified bool
+			cliRevision, modified, err = smokeCLIRevision(ctx, runCommand, *binary)
+			if err != nil || modified || checkoutRevision == "" || cliRevision != checkoutRevision {
+				return errors.New("release smoke requires a clean --cli binary built from this checkout revision")
+			}
+		}
 		var id [8]byte
 		if _, e = rand.Read(id[:]); e != nil {
 			return e
@@ -235,12 +281,12 @@ func run(ctx context.Context, args []string) error {
 			*statePath = filepath.Join(dir, "state.json")
 		}
 		// Exclusive reservation prevents accidentally replacing another run's manifest.
-		f, e := os.OpenFile(*statePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		f, e := os.OpenFile(*statePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if e != nil {
 			return e
 		}
 		f.Close()
-		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Path: *statePath, Result: "creating"}
+		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, TestRevision: checkoutRevision, CLIVersion: cliVersion, CLIRevision: cliRevision, ReleaseEligible: checkoutVersion != "" && cliVersion == checkoutVersion && tagged && cliRevision == checkoutRevision && *bridge == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle"), Path: *statePath, Result: "creating"}
 		if err = s.save(); err != nil {
 			return err
 		}
@@ -282,7 +328,13 @@ func run(ctx context.Context, args []string) error {
 		}
 		err = resume(ctx, c, s)
 	} else {
-		err = selectAndPinAMI(ctx, s, checkoutVersion, checkoutReason)
+		if *ami != "" {
+			s.AMIID = *ami
+			err = s.save()
+			logStage("selected AMI " + *ami + " (explicit candidate)")
+		} else {
+			err = selectAndPinAMI(ctx, s, checkoutVersion, checkoutReason)
+		}
 		if err == nil {
 			err = provision(ctx, c, s)
 		}

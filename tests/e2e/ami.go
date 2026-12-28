@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -27,6 +28,60 @@ func smokeCheckoutVersion(ctx context.Context, execute executor) (string, string
 		return "", "dirty test checkout"
 	}
 	return version.Version, "test version " + version.Version
+}
+
+func smokeCLIVersion(ctx context.Context, execute executor, binary string) (string, error) {
+	out, err := execute(ctx, binary, []string{"version"}, nil)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Fields(string(out))
+	if len(parts) != 2 || parts[0] != "desktopctl" {
+		return "", fmt.Errorf("unexpected desktopctl version output")
+	}
+	if _, err := version.Major(parts[1]); err != nil {
+		return "", fmt.Errorf("invalid desktopctl version output: %w", err)
+	}
+	return parts[1], nil
+}
+
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func smokeCheckoutRevision(ctx context.Context, execute executor, releaseVersion string) (string, bool) {
+	head, err := execute(ctx, "git", []string{"rev-parse", "HEAD"}, nil)
+	if err != nil {
+		return "", false
+	}
+	revision := strings.TrimSpace(string(head))
+	if !commitID.MatchString(revision) {
+		return "", false
+	}
+	tag, err := execute(ctx, "git", []string{"rev-parse", "v" + releaseVersion + "^{commit}"}, nil)
+	return revision, err == nil && revision == strings.TrimSpace(string(tag))
+}
+
+func smokeCLIRevision(ctx context.Context, execute executor, binary string) (string, bool, error) {
+	out, err := execute(ctx, "go", []string{"version", "-m", binary}, nil)
+	if err != nil {
+		return "", false, err
+	}
+	revision, modified := "", ""
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "build" {
+			continue
+		}
+		if strings.HasPrefix(fields[1], "vcs.revision=") {
+			revision = strings.TrimPrefix(fields[1], "vcs.revision=")
+		}
+		if strings.HasPrefix(fields[1], "vcs.modified=") {
+			modified = strings.TrimPrefix(fields[1], "vcs.modified=")
+		}
+	}
+	if !commitID.MatchString(revision) || (modified != "true" && modified != "false") {
+		return "", false, errors.New("CLI has no valid Go VCS build metadata")
+	}
+	return revision, modified == "true", nil
 }
 
 // resolveSmokeAMI searches images owned by the current account and the

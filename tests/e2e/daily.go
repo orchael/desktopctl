@@ -165,7 +165,7 @@ func dailyRemoteFailure(out []byte) string {
 	for _, allowed := range []string{
 		"cloud-init", "bridge-service", "desktop-service", "web-service", "docker-service",
 		"bridge-version", "bridge-doctor", "bridge-server", "bridge-sessions",
-		"codex-version", "claude-version", "opencode-version", "gemini-version",
+		"codex-version", "claude-version", "opencode-version",
 		"pilot-registration", "git", "docker", "node", "go", "python", "uv",
 		"tmux", "nvim", "helm", "bridge-providers", "pilot-tools",
 		"codex-session", "claude-session", "workspace-argument",
