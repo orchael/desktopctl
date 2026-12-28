@@ -13,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/smithy-go"
+	"github.com/orchael/desktopctl/internal/awsx"
 	"github.com/orchael/desktopctl/internal/provision"
 	"github.com/orchael/desktopctl/internal/store"
 )
@@ -386,7 +388,7 @@ func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{"amiId": "ami-old", "workspaceEFSAccessPointId": "fsap-1"}}
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{"amiId": "ami-old", "amiHibernationVerified": "true", "workspaceEFSAccessPointId": "fsap-1"}}
 	if err := s.Create(ctx, d); err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +401,7 @@ func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config["amiId"] != replacement.ID || config["replaceInstanceOnRestore"] != "true" || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+	if config["amiId"] != replacement.ID || config["amiHibernationVerified"] != "false" || config["replaceInstanceOnRestore"] != "true" || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
 		t.Fatal("replacement AMI and its bridge version were not used for retry")
 	}
 	if err := saveRestoredAMI(ctx, s, d, replacement); err != nil {
@@ -409,7 +411,7 @@ func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.AMIID != replacement.ID || saved.RestoreSpec.Config["amiId"] != replacement.ID {
+	if saved.AMIID != replacement.ID || saved.RestoreSpec.Config["amiId"] != replacement.ID || saved.RestoreSpec.Config["amiHibernationVerified"] != "false" {
 		t.Fatal("replacement AMI was not saved")
 	}
 	config, err = restoreStackConfig(saved)
@@ -420,7 +422,7 @@ func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config["amiId"] != replacement.ID || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
+	if config["amiId"] != replacement.ID || config["amiHibernationVerified"] != "false" || !strings.Contains(cloud, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
 		t.Fatal("saved retry lost replacement AMI bridge version")
 	}
 	saved.UnparkOperationToken = "other-owner"
@@ -429,6 +431,67 @@ func TestUnparkAMIOverrideUpdatesBootAndSavedRetry(t *testing.T) {
 	}
 	if err := saveRestoredAMI(ctx, s, d, replacement); !errors.Is(err, store.ErrStateConflict) {
 		t.Fatalf("stale restore changed AMI: %v", err)
+	}
+}
+
+func TestUnparkAMIOverrideEnablesVerifiedHibernation(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewInMemoryStore()
+	d, _ := parkedFixture()
+	d.State, d.UnparkOperationToken = store.StateRestoring, "owner"
+	boot := &provision.BootstrapConfig{DesktopID: d.DesktopID, AWSRegion: "us-east-2", WorkspaceMode: workspaceModeEFS, WorkspaceName: d.WorkspaceName, EFSAccessPointID: "fsap-1", BridgePackageVersion: "1.8.0"}
+	raw, err := json.Marshal(boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.RestoreSpec = &store.RestoreSpec{Version: 1, BootstrapJSON: string(raw), Config: map[string]string{"amiId": "ami-old", "amiHibernationVerified": "false", "workspaceEFSAccessPointId": "fsap-1"}}
+	if err := s.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &restoreAMIOverride{ID: "ami-new", BridgePackageVersion: "1.13.2", HibernationVerified: true}
+	config, err := restoreStackConfigWithOptions(d, nil, replacement, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config["amiHibernationVerified"] != "true" {
+		t.Fatal("verified replacement did not enable hibernation")
+	}
+	if err := saveRestoredAMI(ctx, s, d, replacement); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Get(ctx, d.DesktopID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RestoreSpec.Config["amiHibernationVerified"] != "true" {
+		t.Fatal("verified replacement hibernation was not saved")
+	}
+}
+
+func TestRequireUnparkAMI(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		info       *awsx.AMIInfo
+		wantVerify bool
+		wantError  string
+	}{
+		{name: "verified", info: &awsx.AMIInfo{State: "available", Tags: map[string]string{"BridgeVersion": "v1.13.2", "HibernationVerified": "true"}}, wantVerify: true},
+		{name: "unverified", info: &awsx.AMIInfo{State: "available", Tags: map[string]string{"BridgeVersion": "v1.13.2"}}},
+		{name: "unavailable", info: &awsx.AMIInfo{State: "pending", Tags: map[string]string{"BridgeVersion": "v1.13.2"}}, wantError: "select an available image"},
+		{name: "missing bridge tag", info: &awsx.AMIInfo{State: "available"}, wantError: "visible BridgeVersion tag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replacement, err := requireUnparkAMI(context.Background(), aws.Config{}, "ami-new", "us-east-2", func(context.Context, aws.Config, string) (*awsx.AMIInfo, error) { return tc.info, nil })
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "--bridge-package-version") {
+					t.Fatalf("unexpected unpark guidance: %v", err)
+				}
+				return
+			}
+			if err != nil || replacement.BridgePackageVersion != "1.13.2" || replacement.HibernationVerified != tc.wantVerify {
+				t.Fatalf("replacement = %+v, err = %v", replacement, err)
+			}
+		})
 	}
 }
 

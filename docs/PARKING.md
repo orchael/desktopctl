@@ -52,9 +52,10 @@ the original root disk and its saved Bridge identity.
 If a restore fails because its saved AMI is too old, select an available AMI
 with a visible `BridgeVersion` tag and retry with
 `desktopctl unpark <desktop-id> --ami <ami-id>`. The command uses the replacement
-image's bridgectl version for bootstrap and saves the new AMI pin before
-provisioning, so another retry uses it. This override requires a version 1
-restore specification. A failed unpark retry replaces the failed instance and
+image's bridgectl version for bootstrap and saves the new AMI pin and its
+hibernation verification tag before provisioning, so another retry uses them.
+An unverified replacement image will not enable hibernation. This override
+requires a version 1 restore specification. A failed unpark retry replaces the failed instance and
 deletes its root volume; only the EFS workspace is retained.
 
 For older desktops,

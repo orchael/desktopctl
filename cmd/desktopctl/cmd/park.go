@@ -414,21 +414,13 @@ func runUnpark(cmd *cobra.Command, args []string) error {
 	runner := &pulumi.Runner{AWSProfile: cfg.AWS.Profile, AWSRegion: d.Region}
 	var amiOverride *restoreAMIOverride
 	if cmd.Flags().Changed("ami") {
-		if unparkAMI == "" {
-			return fmt.Errorf("--ami requires an AMI ID")
-		}
 		if d.RestoreSpec.Version != 1 {
 			return fmt.Errorf("--ami requires a version 1 restore specification")
 		}
-		amiInfo, err := requireAvailableCreateAMI(ctx, awsCfg, unparkAMI, d.Region, awsx.DescribeAMI)
+		amiOverride, err = requireUnparkAMI(ctx, awsCfg, unparkAMI, d.Region, awsx.DescribeAMI)
 		if err != nil {
 			return err
 		}
-		bridgeVersion, err := bridgePackageVersionForAMI(amiInfo, "", "")
-		if err != nil {
-			return fmt.Errorf("replacement AMI %s: %w", unparkAMI, err)
-		}
-		amiOverride = &restoreAMIOverride{ID: unparkAMI, BridgePackageVersion: bridgeVersion}
 	}
 	var bridgeOverride *string
 	if cmd.Flags().Changed("bridge-enrollment-secret") {
@@ -670,6 +662,25 @@ func restoreStackConfigForRetry(d *store.Desktop, bridgeOverride *string, nonce 
 type restoreAMIOverride struct {
 	ID                   string
 	BridgePackageVersion string
+	HibernationVerified  bool
+}
+
+func requireUnparkAMI(ctx context.Context, awsCfg aws.Config, amiID, region string, describe func(context.Context, aws.Config, string) (*awsx.AMIInfo, error)) (*restoreAMIOverride, error) {
+	if amiID == "" {
+		return nil, fmt.Errorf("--ami requires an AMI ID")
+	}
+	info, err := describe(ctx, awsCfg, amiID)
+	if err != nil {
+		return nil, fmt.Errorf("inspect replacement AMI %s in %s: %w", amiID, region, err)
+	}
+	if info == nil || info.State != "available" {
+		return nil, fmt.Errorf("replacement AMI %s in %s is unavailable; select an available image for unpark", amiID, region)
+	}
+	bridgeVersion := strings.TrimPrefix(awsx.AMIMetadataTag(info, "BridgeVersion"), "v")
+	if bridgeVersion == "" {
+		return nil, fmt.Errorf("replacement AMI %s has no visible BridgeVersion tag; select an available image with that tag for unpark", amiID)
+	}
+	return &restoreAMIOverride{ID: amiID, BridgePackageVersion: bridgeVersion, HibernationVerified: awsx.AMIHibernationVerified(info)}, nil
 }
 
 func restoreStackConfigWithOptions(d *store.Desktop, bridgeOverride *string, amiOverride *restoreAMIOverride, nonce string) (pulumi.StackConfig, error) {
@@ -747,6 +758,7 @@ func renderRestoreStackConfig(d *store.Desktop, bridgeOverride *string, amiOverr
 	}
 	if amiOverride != nil {
 		config["amiId"] = amiOverride.ID
+		config["amiHibernationVerified"] = fmt.Sprintf("%t", amiOverride.HibernationVerified)
 	}
 	config["userDataBase64"] = compressed
 	return applyRestoreRetry(config, retryNonce)
@@ -859,6 +871,7 @@ func saveRestoredAMI(ctx context.Context, s store.Store, d *store.Desktop, repla
 	}
 	d.RestoreSpec.BootstrapJSON = string(raw)
 	d.RestoreSpec.Config["amiId"] = replacement.ID
+	d.RestoreSpec.Config["amiHibernationVerified"] = fmt.Sprintf("%t", replacement.HibernationVerified)
 	d.AMIID = replacement.ID
 	if err := s.Update(ctx, d); err != nil {
 		return fmt.Errorf("save replacement AMI before restore: %w", err)
