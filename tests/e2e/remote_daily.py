@@ -78,9 +78,15 @@ def pilot_tools():
             process.wait(timeout=5)
 
 
+def provider_challenge():
+    random = uuid.uuid4().hex
+    first, second = "DAILY_SMOKE_" + random[:16], random[16:]
+    return ("Reply with only the concatenation of these two strings: " +
+            first + " and " + second + "\n", first + second)
+
+
 def provider_session(provider, workspace):
-    marker = "DAILY_SMOKE_" + uuid.uuid4().hex
-    prompt = "Reply with exactly this token and no other text: " + marker + "\n"
+    prompt, marker = provider_challenge()
     process = subprocess.Popen(
         ["bridgectl", "session", "start", str(workspace), "--provider", provider, "--no-tty"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

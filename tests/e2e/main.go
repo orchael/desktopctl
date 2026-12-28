@@ -267,6 +267,12 @@ func run(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	if *scenario == "daily-components" {
+		logStage("daily operator prerequisites")
+		if _, err := c.call(ctx, "check"); err != nil {
+			return fmt.Errorf("daily operator prerequisites before provisioning: %w", err)
+		}
+	}
 	if *reuse != "" {
 		if (!s.WorkspaceCreated && !s.WorkspaceCreateAttempted) || s.DesktopTerminated || s.WorkspaceDeleted {
 			return errors.New("state has no reusable desktop/workspace")

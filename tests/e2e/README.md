@@ -200,7 +200,7 @@ out of artifacts. A scenario returns an error to retain the fixture for diagnosi
 
 ```bash
 go test ./tests/e2e -cover
-# Desktop controller regressions (requires Python 3 and PyYAML):
+# Desktop controller regressions (install tests/e2e/requirements.txt in your Python environment):
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/e2e -p 'test_*.py'
 ```
 

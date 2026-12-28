@@ -15,6 +15,12 @@ SPEC.loader.exec_module(DAILY)
 
 
 class DailyRemoteTest(unittest.TestCase):
+    def test_provider_challenge_cannot_be_answered_by_wrapped_echo(self):
+        prompt, marker = DAILY.provider_challenge()
+        self.assertNotIn(marker, prompt)
+        wrapped_echo = ("provider> " + prompt.replace(" and ", "\nand ")).encode()
+        self.assertFalse(DAILY.provider_answered(wrapped_echo, marker))
+
     def test_provider_answer_written_before_exit_is_accepted(self):
         marker = "DAILY_SMOKE_finished"
         process = subprocess.Popen(

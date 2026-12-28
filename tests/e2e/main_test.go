@@ -506,11 +506,45 @@ func TestLocalStateFileDoesNotChangeAMISelection(t *testing.T) {
 		resolvedVersion = requestedVersion
 		return "", errors.New("stop before cloud creation")
 	}
-	if err := run(context.Background(), []string{"--repo", "orchael/desktopctl", "--config", cfg, "--state", stateFile, "--scenario", "daily-components"}); err == nil {
+	if err := run(context.Background(), []string{"--repo", "orchael/desktopctl", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login"}); err == nil {
 		t.Fatal("expected AMI resolver failure")
 	}
 	if resolvedVersion != version.Version {
 		t.Fatalf("repository-local state changed version selection to %q", resolvedVersion)
+	}
+}
+
+func TestDailyPrerequisiteFailurePreventsProvisioning(t *testing.T) {
+	dir := t.TempDir()
+	key, cfg, stateFile := filepath.Join(dir, "key"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.json")
+	if err := os.WriteFile(key, []byte("fixture key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousCommand, previousResolver := runCommand, resolveAMI
+	t.Cleanup(func() { runCommand, resolveAMI = previousCommand, previousResolver })
+	runCommand = func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
+		if program == "git" && args[0] == "status" {
+			return nil, nil
+		}
+		if program == "test-cli" && args[0] == "check" {
+			return nil, errors.New("Packer unavailable")
+		}
+		t.Fatalf("provisioning reached after prerequisite failure: %s %v", program, args)
+		return nil, nil
+	}
+	resolveAMI = func(context.Context, string, string, string, string) (string, error) {
+		t.Fatal("AMI discovery reached after prerequisite failure")
+		return "", nil
+	}
+	if err := run(context.Background(), []string{"--repo", "orchael/desktopctl", "--config", cfg, "--state", stateFile, "--cli", "test-cli", "--scenario", "daily-components"}); err == nil {
+		t.Fatal("expected prerequisite failure")
+	}
+	s, err := loadState(stateFile)
+	if err != nil || s.AMIID != "" || s.WorkspaceCreateAttempted || s.DesktopCreated {
+		t.Fatalf("prerequisite failure changed cloud state: %+v %v", s, err)
 	}
 }
 

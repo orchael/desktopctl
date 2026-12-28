@@ -26,7 +26,6 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 		args []string
 	}{
 		{"version", []string{"version"}},
-		{"operator prerequisites", []string{"check"}},
 		{"fleet list", []string{"list", "--all", "--json"}},
 		{"desktop status", []string{"status", id, "--json"}},
 		{"browser URL", []string{"url", id, "--json"}},
