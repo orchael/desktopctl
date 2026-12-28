@@ -26,6 +26,8 @@ type state struct {
 	Profile                  string `json:"profile,omitempty"`
 	Region                   string `json:"region,omitempty"`
 	AMIID                    string `json:"ami_id,omitempty"`
+	Scenario                 string `json:"scenario,omitempty"`
+	TestVersion              string `json:"test_version,omitempty"`
 	SSHKey                   string `json:"ssh_key"`
 	NoDNS                    bool   `json:"no_dns,omitempty"`
 	DesktopID                string `json:"desktop_id,omitempty"`

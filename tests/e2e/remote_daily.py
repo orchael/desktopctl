@@ -161,7 +161,6 @@ def main(workspace):
         ("codex-version", ["/opt/bridgectl/node_modules/.bin/codex", "--version"]),
         ("claude-version", ["/opt/bridgectl/node_modules/.bin/claude", "--version"]),
         ("opencode-version", ["/opt/bridgectl/node_modules/.bin/opencode", "--version"]),
-        ("gemini-version", ["/opt/bridgectl/node_modules/.bin/gemini", "--version"]),
         ("pilot-registration", ["desktopctl-pilot-mcp-setup", "--status"]),
         ("git", ["git", "-C", str(workspace), "rev-parse", "--is-inside-work-tree"]),
         ("docker", ["docker", "info", "--format", "{{.ServerVersion}}"]),

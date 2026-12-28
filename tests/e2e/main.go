@@ -173,6 +173,9 @@ func run(ctx context.Context, args []string) error {
 		if *key != "" {
 			s.SSHKey = *key
 		}
+		if *reuse != "" && s.Scenario != "" && s.Scenario != *scenario {
+			return fmt.Errorf("runner state is for %s, not %s", s.Scenario, *scenario)
+		}
 	} else {
 		if *repo == "" {
 			origin, e := runCommand(ctx, "git", []string{"remote", "get-url", "origin"}, nil)
@@ -240,7 +243,7 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		f.Close()
-		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Path: *statePath, Result: "creating"}
+		s = &state{Version: 1, RunID: runID, Name: "e2e-desktopctl-" + runID, Environment: cfg.Environment(), Owner: strings.Split(*repo, "/")[0], Repo: *repo, StartedAt: time.Now().UTC().Format(time.RFC3339), Config: *configPath, Profile: *profile, Region: *region, SSHKey: *key, NoDNS: *noDNS, Scenario: *scenario, TestVersion: checkoutVersion, Path: *statePath, Result: "creating"}
 		if err = s.save(); err != nil {
 			return err
 		}

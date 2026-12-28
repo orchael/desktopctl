@@ -1,0 +1,120 @@
+# CLI, desktop web, and AMI release
+
+This is the repository-specific release procedure used with Ballast's release
+stage. `Publish` tags and publishes the CLI and desktop web package. An AMI is
+then baked privately, tested, and promoted by its exact ID. Keep the test
+evidence and AMI ID in the release record or PR; a tag, a passing unit test,
+and a public image each prove different things.
+
+## 1. Merge and publish the packages
+
+Merge reviewed code only after the PR checks pass. Run the GitHub Actions
+`Publish` workflow from `main` with `patch`, `minor`, or `major` as appropriate.
+It updates `internal/version/version.go` and both web package versions, commits
+and creates `v<version>`, then publishes the CLI and `@orchael/desktopctl`.
+Wait for both publish jobs to pass. The Packer bake downloads that exact web
+package, so a package release must precede the standard AMI build.
+
+Pull the release commit and build the CLI from it. Check that its `version`
+output matches the tag. Work from a clean checkout while smoke testing: the E2E
+runner uses the checkout version to select an AMI. Run `go test ./...` and the
+relevant web checks before the GitHub release; the publish jobs run them again
+from the tag.
+
+## 2. Build a private candidate
+
+Verify the AWS profile, account, region, and config before any provisioning.
+For the dev foundation used in this repository:
+
+```bash
+aws sts get-caller-identity --profile marka --query Account --output text
+make build
+bin/desktopctl version
+candidate_config=$(mktemp /tmp/desktopctl-ami-release-XXXXXX.yaml)
+cp ~/.config/desktopctl/config-dev-us-east-2.yaml "$candidate_config"
+chmod 600 "$candidate_config"
+bin/desktopctl --config "$candidate_config" ami build --regions us-east-2
+```
+
+Record the emitted AMI ID. A private build writes AMI history and updates the
+active pin **in the selected config**; using a disposable config avoids changing
+the operator's usual pin before validation. The AMI should be `available`,
+`Public=false`, owned by the expected account, and tagged with the release's
+`DesktopctlVersion`, `DesktopWebVersion`, and `BridgeVersion`.
+
+If Ansible Galaxy is unavailable, use the pinned collection fallback in
+`.github/workflows/lint.yml`. Do not change the release inputs in the middle
+of a retry. Build failures may leave no AMI; verify Packer's cleanup before
+retrying.
+
+## 3. Smoke test the exact AMI
+
+From the clean release checkout, run both daily scenarios. Each creates and
+removes its own desktop and EFS workspace. Save the two printed `state.json`
+paths and confirm both `selected AMI` lines show the candidate ID.
+
+```bash
+bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-components --timeout 45m
+bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
+```
+
+The state files record the scenario, checkout version, AMI ID, result, and
+fixture cleanup. A failed run retains its resources for diagnosis. After
+inspection, clean up only that run with
+`bash scripts/e2e.sh --cli ./bin/desktopctl --cleanup /path/to/state.json`.
+Do not promote while either scenario fails or cleanup is incomplete.
+
+If a provider session probe fails, inspect the retained desktop before
+cleanup. Cloud-init writes provider credentials to
+`/home/ubuntu/.config/bridgectl/agents.env`; the separate
+`~/.config/environment.d/desktop-secrets.conf` is not the provider credential
+file. Check whether the expected key names are present without displaying
+values, then inspect bridgectl service and provider errors locally. A version
+probe only proves that the binary is installed; it does not prove that a live
+provider session can answer. Keep a failed state as failed even when a later
+manual command succeeds, and run a fresh smoke scenario after fixing it.
+
+## 4. Promote the same image
+
+Run the promotion gate first without `--apply`, then apply the reviewed plan.
+Supply the **actual** account, release version, AMI ID, and two state paths:
+
+```bash
+bash scripts/promote-ami.sh --profile marka --account-id ACCOUNT_ID \
+  --region us-east-2 --ami AMI_ID --version VERSION \
+  --components-state /path/to/components/state.json \
+  --lifecycle-state /path/to/lifecycle/state.json
+
+bash scripts/promote-ami.sh --profile marka --account-id ACCOUNT_ID \
+  --region us-east-2 --ami AMI_ID --version VERSION \
+  --components-state /path/to/components/state.json \
+  --lifecycle-state /path/to/lifecycle/state.json --apply
+```
+
+The gate checks account ownership, a private available AMI, version and shared
+tags, and two distinct passing, cleaned-up E2E runs for that image. It adds
+public launch permission and verifies `Public=true`. Confirm discovery with
+`bash scripts/public-amis.sh list --profile marka --regions us-east-2` and a
+fresh `desktopctl ami list`. A consumer with an explicit `active_ami` pin will
+continue using that pin until it is updated; an unpinned consumer follows the
+newest public image in its major version lane.
+
+`ami build --public` builds a **new** image and must not be used to promote a
+private candidate that was already tested. To release in another region, copy
+the candidate, run both scenarios against that regional AMI ID, and promote
+that ID separately.
+
+## Recovery and improvement notes
+
+If a newly public image fails after promotion, remove its public launch
+permission to stop new launches, restore the intended consumer pin or previous
+public AMI, and diagnose existing desktops separately. Retain previous AMIs for
+rollback; use `scripts/public-amis.sh prune` in preview mode before later
+cleanup. Do not delete an AMI used by a running or stopped desktop.
+
+Record each release's tag, package job URLs, candidate ID and region, both
+state paths, promotion result, and any failed step in the release PR or run
+record. Add durable corrections to this runbook in a follow-up PR. Never put
+credentials, raw provider output, or agent transcripts in that record.

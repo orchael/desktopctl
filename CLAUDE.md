@@ -18,6 +18,12 @@ This file provides guidance to Claude Code for working in this repository.
 - Generated or protected paths: `apps/desktop-web/dist/` (build output — do not edit directly)
 - Branch-local task file: `tasks/TODO.md` (uppercase, canonical). Never create `tasks/todo.md` — both paths can be tracked in git but collide on case-insensitive filesystems, leaving one permanently dirty. The installed `tasks-todo` rule names the lowercase path; use `tasks/TODO.md` instead.
 
+## AMI release workflow
+
+For CLI, web package, and public AMI releases, follow
+[the project AMI release runbook](docs/AMI_RELEASE.md). Promote only the exact
+private AMI ID for which both daily smoke scenarios passed and cleaned up.
+
 ## Installed agent rules
 
 Created by Ballast. Do not edit this section.

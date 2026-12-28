@@ -73,7 +73,7 @@ func init() {
 
 	agentStartCmd.Flags().StringVar(&agentProvider, "provider", "", "agent provider (codex, claude, gemini)")
 	agentStartCmd.Flags().StringVar(&agentRepo, "repo", "", "repository to run in")
-	agentCmd.PersistentFlags().StringVar(&agentTunnelMode, "tunnel", "ssm", "tunnel mode (ssm|ssh)")
+	agentCmd.PersistentFlags().StringVar(&agentTunnelMode, "tunnel", "ssm", "tunnel mode (ssm|ssh); SSH is also used to retrieve temporary bridge credentials")
 	agentCmd.PersistentFlags().BoolVar(&agentTrustHost, "trust-host", false,
 		"disable SSH host key verification for the tunnel (use for freshly provisioned desktops not yet in known_hosts)")
 
@@ -81,15 +81,17 @@ func init() {
 }
 
 func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent.Client, func(), error) {
+	if err := requireTools("ssh"); err != nil {
+		return nil, nil, nil, err
+	}
 	switch tunnel.Mode(agentTunnelMode) {
 	case tunnel.ModeSSM:
 		if err := requireTools("aws"); err != nil {
 			return nil, nil, nil, err
 		}
 	case tunnel.ModeSSH:
-		if err := requireTools("ssh"); err != nil {
-			return nil, nil, nil, err
-		}
+	default:
+		return nil, nil, nil, fmt.Errorf("unknown tunnel mode %q (use ssm or ssh)", agentTunnelMode)
 	}
 
 	s, err := openStore(ctx)
@@ -119,29 +121,37 @@ func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent
 		BridgePort: cfg.Agent.BridgePort,
 		TrustHost:  agentTrustHost || cfg.Agent.TrustHost,
 	}
+	credentialsDir, serverName, err := agent.FetchCredentials(ctx, d.Hostname, tcfg.SSHKeyPath, tcfg.TrustHost)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("load desktop bridge credentials: %w", err)
+	}
 
 	var tunnelProc *exec.Cmd
+	var client *agent.Client
+	cleanup := func() {
+		if client != nil {
+			_ = client.Close()
+		}
+		if tunnelProc != nil && tunnelProc.Process != nil {
+			_ = tunnelProc.Process.Kill()
+			_ = tunnelProc.Wait()
+		}
+		_ = os.RemoveAll(credentialsDir)
+	}
 
 	mode := tunnel.Mode(agentTunnelMode)
 	switch mode {
 	case tunnel.ModeSSM:
 		tunnelProc = tunnel.SSMCommand(tcfg, localPort)
 		if err := tunnelProc.Start(); err != nil {
+			cleanup()
 			return nil, nil, nil, fmt.Errorf("start SSM tunnel: %w", err)
 		}
 	case tunnel.ModeSSH:
 		tunnelProc = tunnel.SSHCommand(tcfg, localPort)
 		if err := tunnelProc.Start(); err != nil {
+			cleanup()
 			return nil, nil, nil, fmt.Errorf("start SSH tunnel: %w", err)
-		}
-	default:
-		return nil, nil, nil, fmt.Errorf("unknown tunnel mode %q (use ssm or ssh)", agentTunnelMode)
-	}
-
-	cleanup := func() {
-		if tunnelProc != nil && tunnelProc.Process != nil {
-			_ = tunnelProc.Process.Kill()
-			_ = tunnelProc.Wait()
 		}
 	}
 
@@ -152,10 +162,12 @@ func getDesktopAndTunnel(ctx context.Context, id string) (*store.Desktop, *agent
 		return nil, nil, nil, fmt.Errorf("tunnel not ready on port %d: %w", localPort, err)
 	}
 
-	bridgeURL := tunnel.BridgeURL(localPort)
-	c := agent.NewClient(bridgeURL)
-
-	return d, c, cleanup, nil
+	client, err = agent.NewClient(fmt.Sprintf("127.0.0.1:%d", localPort), credentialsDir, serverName)
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, err
+	}
+	return d, client, cleanup, nil
 }
 
 func runAgentStatus(cmd *cobra.Command, args []string) error {

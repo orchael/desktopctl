@@ -1,13 +1,15 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	bridgev1 "github.com/orchael/bridgectl/gen/bridge/v1"
+	"github.com/orchael/bridgectl/pkg/bridgeclient"
 )
 
 // Session represents a bridgectl session.
@@ -24,144 +26,91 @@ type ProviderInfo struct {
 	Available bool   `json:"available"`
 }
 
-// Client is a typed client for the bridgectl HTTP API.
+// Client speaks bridgectl's authenticated gRPC protocol through a local tunnel.
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	bridge *bridgeclient.Client
 }
 
-// NewClient creates a Client pointed at the given bridge base URL.
-func NewClient(baseURL string) *Client {
-	return &Client{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
+// NewClient uses short-lived, SSH-retrieved management credentials for the
+// desktop's bridge. The tunnel carries TLS; it never disables verification.
+func NewClient(address, credentialsDir, serverName string) (*Client, error) {
+	client, err := bridgeclient.New(
+		bridgeclient.WithTarget(address),
+		bridgeclient.WithTimeout(30*time.Second),
+		bridgeclient.WithMTLS(bridgeclient.MTLSConfig{
+			CABundlePath: filepath.Join(credentialsDir, "ca-bundle.crt"),
+			CertPath:     filepath.Join(credentialsDir, "local-client.crt"),
+			KeyPath:      filepath.Join(credentialsDir, "local-client.key"),
+			ServerName:   serverName,
+		}),
+		bridgeclient.WithJWT(bridgeclient.JWTConfig{
+			PrivateKeyPath: filepath.Join(credentialsDir, "jwt-signing.key"),
+			Issuer:         "local",
+			Audience:       "bridge",
+			TTL:            5 * time.Minute,
+		}),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("configure bridge gRPC client: %w", err)
 	}
+	return &Client{bridge: client}, nil
 }
+
+func (c *Client) Close() error { return c.bridge.Close() }
 
 // Status returns the bridge liveness status.
 func (c *Client) Status(ctx context.Context) (map[string]any, error) {
-	return c.get(ctx, "/status")
+	resp, err := c.bridge.Health(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": resp.GetStatus(), "server_version": resp.GetServerVersion()}, nil
 }
 
 // Providers returns the list of configured agent providers.
 func (c *Client) Providers(ctx context.Context) ([]ProviderInfo, error) {
-	return getSlice[ProviderInfo](ctx, c, "/providers")
+	resp, err := c.bridge.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	providers := make([]ProviderInfo, 0, len(resp.GetProviders()))
+	for _, p := range resp.GetProviders() {
+		providers = append(providers, ProviderInfo{Name: p.GetProvider(), Available: p.GetAvailable()})
+	}
+	return providers, nil
 }
 
-// StartSession starts a new agent session.
+// StartSession starts a new agent session without attaching the CLI terminal.
 func (c *Client) StartSession(ctx context.Context, provider, repo string) (*Session, error) {
-	body := map[string]string{"provider": provider, "repo": repo}
-	b, err := json.Marshal(body)
+	resp, err := c.bridge.StartSession(ctx, &bridgev1.StartSessionRequest{
+		ProjectId: "local", SessionId: uuid.NewString(), Provider: provider, RepoPath: repo,
+		InitialCols: 80, InitialRows: 24,
+	})
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/sessions", bytes.NewReader(b))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("bridge start session: %w", err)
-	}
-	defer resp.Body.Close()
-	rb, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("bridge HTTP %d: %s", resp.StatusCode, string(rb))
-	}
-	var s Session
-	if err := json.Unmarshal(rb, &s); err != nil {
-		return nil, fmt.Errorf("decode session response: %w", err)
-	}
-	return &s, nil
+	return &Session{ID: resp.GetSessionId(), Provider: provider, Repo: repo, Status: sessionStatus(resp.GetStatus())}, nil
 }
 
 // StopSession stops a running session.
 func (c *Client) StopSession(ctx context.Context, sessionID string) error {
-	_, err := c.post(ctx, fmt.Sprintf("/sessions/%s/stop", sessionID), nil)
+	_, err := c.bridge.StopSession(ctx, &bridgev1.StopSessionRequest{SessionId: sessionID})
 	return err
 }
 
 // ListSessions returns all active sessions.
 func (c *Client) ListSessions(ctx context.Context) ([]Session, error) {
-	return getSlice[Session](ctx, c, "/sessions")
+	resp, err := c.bridge.ListSessions(ctx, &bridgev1.ListSessionsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]Session, 0, len(resp.GetSessions()))
+	for _, s := range resp.GetSessions() {
+		sessions = append(sessions, Session{ID: s.GetSessionId(), Provider: s.GetProvider(), Repo: s.GetRepoPath(), Status: sessionStatus(s.GetStatus())})
+	}
+	return sessions, nil
 }
 
-// getSlice is a generic helper that GETs a JSON array endpoint.
-func getSlice[T any](ctx context.Context, c *Client, path string) ([]T, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("bridge request GET %s: %w", path, err)
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("bridge HTTP %d: %s", resp.StatusCode, string(b))
-	}
-	var out []T
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("decode bridge response: %w", err)
-	}
-	return out, nil
-}
-
-func (c *Client) get(ctx context.Context, path string) (map[string]any, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	return c.do(req)
-}
-
-func (c *Client) post(ctx context.Context, path string, body any) (map[string]any, error) {
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		r = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, r)
-	if err != nil {
-		return nil, err
-	}
-	if r != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	return c.do(req)
-}
-
-func (c *Client) do(req *http.Request) (map[string]any, error) {
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("bridge request %s %s: %w", req.Method, req.URL.Path, err)
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("bridge HTTP %d: %s", resp.StatusCode, string(b))
-	}
-	var out map[string]any
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, fmt.Errorf("decode bridge response: %w", err)
-		}
-	}
-	return out, nil
+func sessionStatus(status bridgev1.SessionStatus) string {
+	return strings.ToLower(strings.TrimPrefix(status.String(), "SESSION_STATUS_"))
 }

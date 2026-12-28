@@ -26,6 +26,12 @@ prerequisites and what each scenario checks. Verify the intended `--config` and
 AWS account before running the opt-in tests; they provision a disposable
 desktop and EFS workspace for each scenario.
 
+## AMI release workflow
+
+For CLI, web package, and public AMI releases, follow
+[the project AMI release runbook](docs/AMI_RELEASE.md). Promote only the exact
+private AMI ID for which both daily smoke scenarios passed and cleaned up.
+
 ## Installed agent rules
 
 Created by Ballast. Do not edit this section.
