@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/orchael/desktopctl/internal/store"
+	"github.com/orchael/desktopctl/internal/version"
 )
 
 func TestGitHubRepo(t *testing.T) {
@@ -87,6 +88,26 @@ func TestFailedCreateNeverRecordsUnrelatedDesktop(t *testing.T) {
 			t.Fatalf("unrelated desktop recorded: %+v", s)
 		}
 	}
+}
+
+func TestCreateDesktopPassesPinnedAMI(t *testing.T) {
+	s, _ := fixture(t)
+	s.DesktopCreated = false
+	s.DesktopID = ""
+	var createArgs []string
+	c := &cli{binary: "test-cli", state: s, exec: func(_ context.Context, _ string, args []string, _ []byte) ([]byte, error) {
+		if args[0] == "create" {
+			createArgs = args
+		}
+		return nil, errors.New("fixture unavailable")
+	}}
+	_ = createDesktop(context.Background(), c, s)
+	for i, arg := range createArgs {
+		if arg == "--ami" && i+1 < len(createArgs) && createArgs[i+1] == s.AMIID {
+			return
+		}
+	}
+	t.Fatalf("create did not receive pinned AMI %s: %v", s.AMIID, createArgs)
 }
 
 func TestWorkspaceCreateFailureRecoversOwnedWorkspace(t *testing.T) {
@@ -252,6 +273,20 @@ func TestResumeDiscoversOnlyOwnedDesktop(t *testing.T) {
 	}
 }
 
+func TestResumeRecoversLegacyUnpinnedDesktopBeforeSelectingAMI(t *testing.T) {
+	s, owned := fixture(t)
+	s.StartedAt = "2026-01-01T00:00:00Z"
+	s.DesktopID, s.DesktopCreated, s.AMIID = "", false, ""
+	owned.d.CreatedAt = "2026-02-01T00:00:00Z"
+	f := &commandFixture{t: t, w: owned.w, d: owned.d}
+	if err := resume(context.Background(), &cli{binary: "test-cli", state: s, exec: f.execute}, s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.DesktopCreated || s.DesktopID != owned.d.DesktopID || s.AMIID != "" || len(f.events) != 0 {
+		t.Fatalf("legacy desktop was not recovered safely: state=%+v events=%v", s, f.events)
+	}
+}
+
 type commandFixture struct {
 	t      *testing.T
 	w      store.Workspace
@@ -315,6 +350,7 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 		f.events = append(f.events, "desktop-create")
 		f.noDNS = strings.Contains(strings.Join(args, " "), "--no-dns")
 		f.d = store.Desktop{DesktopID: "d-created", DesktopName: argValue(args, "--name"), WorkspaceID: f.w.WorkspaceID, WorkspaceName: f.w.WorkspaceName, Environment: "dev", GitHubOwner: f.w.GitHubOwner, Repos: f.w.Repos, State: store.StateReady, SSHTarget: "ubuntu@test.example", CreatedAt: "9999-12-31T00:00:00Z"}
+		f.d.AMIID = argValue(args, "--ami")
 		f.w.AttachedDesktopID = f.d.DesktopID
 		if f.fail == "create" {
 			return nil, errors.New("partial create failure")
@@ -338,6 +374,7 @@ func (f *commandFixture) execute(_ context.Context, program string, args []strin
 }
 
 func TestCommandFlowSSHLogin(t *testing.T) {
+	stubSmokeAMI(t)
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
 	key := filepath.Join(dir, "key")
@@ -364,6 +401,7 @@ func TestCommandFlowSSHLogin(t *testing.T) {
 }
 
 func TestCommandFlow(t *testing.T) {
+	stubSmokeAMI(t)
 	for _, tt := range []struct {
 		name, fail string
 		keep       bool
@@ -431,6 +469,82 @@ func TestCommandFlow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func stubSmokeAMI(t *testing.T) {
+	t.Helper()
+	previous := resolveAMI
+	resolveAMI = func(context.Context, string, string, string, string) (string, error) {
+		return "ami-0123456789abcdef0", nil
+	}
+	t.Cleanup(func() { resolveAMI = previous })
+}
+
+func TestLocalStateFileDoesNotChangeAMISelection(t *testing.T) {
+	dir := t.TempDir()
+	key, cfg, stateFile := filepath.Join(dir, "key"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.json")
+	if err := os.WriteFile(key, []byte("fixture key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousCommand, previousResolver := runCommand, resolveAMI
+	t.Cleanup(func() { runCommand, resolveAMI = previousCommand, previousResolver })
+	runCommand = func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
+		if program != "git" || args[0] != "status" {
+			t.Fatalf("unexpected command before AMI selection: %s %v", program, args)
+		}
+		if _, err := os.Stat(stateFile); err == nil {
+			return []byte("?? state.json\n"), nil
+		}
+		return nil, nil
+	}
+	resolvedVersion := ""
+	resolveAMI = func(_ context.Context, _, _, _, requestedVersion string) (string, error) {
+		resolvedVersion = requestedVersion
+		return "", errors.New("stop before cloud creation")
+	}
+	if err := run(context.Background(), []string{"--repo", "orchael/desktopctl", "--config", cfg, "--state", stateFile, "--scenario", "ssh-login"}); err == nil {
+		t.Fatal("expected AMI resolver failure")
+	}
+	if resolvedVersion != version.Version {
+		t.Fatalf("repository-local state changed version selection to %q", resolvedVersion)
+	}
+}
+
+func TestDailyPrerequisiteFailurePreventsProvisioning(t *testing.T) {
+	dir := t.TempDir()
+	key, cfg, stateFile := filepath.Join(dir, "key"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "state.json")
+	if err := os.WriteFile(key, []byte("fixture key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("desktop:\n  ssh_key_path: "+key+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousCommand, previousResolver := runCommand, resolveAMI
+	t.Cleanup(func() { runCommand, resolveAMI = previousCommand, previousResolver })
+	runCommand = func(_ context.Context, program string, args []string, _ []byte) ([]byte, error) {
+		if program == "git" && args[0] == "status" {
+			return nil, nil
+		}
+		if program == "test-cli" && args[0] == "check" {
+			return nil, errors.New("Packer unavailable")
+		}
+		t.Fatalf("provisioning reached after prerequisite failure: %s %v", program, args)
+		return nil, nil
+	}
+	resolveAMI = func(context.Context, string, string, string, string) (string, error) {
+		t.Fatal("AMI discovery reached after prerequisite failure")
+		return "", nil
+	}
+	if err := run(context.Background(), []string{"--repo", "orchael/desktopctl", "--config", cfg, "--state", stateFile, "--cli", "test-cli", "--scenario", "daily-components"}); err == nil {
+		t.Fatal("expected prerequisite failure")
+	}
+	s, err := loadState(stateFile)
+	if err != nil || s.AMIID != "" || s.WorkspaceCreateAttempted || s.DesktopCreated {
+		t.Fatalf("prerequisite failure changed cloud state: %+v %v", s, err)
 	}
 }
 

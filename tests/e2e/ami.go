@@ -1,0 +1,107 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/orchael/desktopctl/internal/awsx"
+	"github.com/orchael/desktopctl/internal/config"
+	"github.com/orchael/desktopctl/internal/version"
+)
+
+var smokeAMIName = regexp.MustCompile(`^desktopctl-v[0-9]+-`)
+
+// smokeCheckoutVersion treats an unavailable Git checkout as unversioned. A
+// dirty checkout always exercises the newest AMI, regardless of its tag.
+func smokeCheckoutVersion(ctx context.Context, execute executor) (string, string) {
+	if _, err := version.Major(version.Version); err != nil {
+		return "", "unversioned test checkout"
+	}
+	status, err := execute(ctx, "git", []string{"status", "--porcelain=v1", "--untracked-files=all"}, nil)
+	if err != nil || len(strings.TrimSpace(string(status))) != 0 {
+		return "", "dirty test checkout"
+	}
+	return version.Version, "test version " + version.Version
+}
+
+// resolveSmokeAMI searches images owned by the current account and the
+// configured publisher. It does not depend on the operator's active AMI pin.
+func resolveSmokeAMI(ctx context.Context, region, profile, configPath, requestedVersion string) (string, error) {
+	operator, err := config.LoadOrDefault(configPath)
+	if err != nil {
+		return "", err
+	}
+	awsCfg, err := awsx.LoadConfig(ctx, region, profile)
+	if err != nil {
+		return "", fmt.Errorf("load AWS config for smoke AMI discovery: %w", err)
+	}
+	owners := []string{"self"}
+	if publisher := strings.TrimSpace(operator.Desktop.PublicAMIOwner); publisher != "" {
+		owners = append(owners, publisher)
+	}
+	client := ec2.NewFromConfig(awsCfg)
+	paginator := ec2.NewDescribeImagesPaginator(client, &ec2.DescribeImagesInput{
+		Owners: owners,
+		Filters: []ec2types.Filter{
+			{Name: aws.String("name"), Values: []string{"desktopctl-v*"}},
+			{Name: aws.String("state"), Values: []string{"available"}},
+			{Name: aws.String("root-device-type"), Values: []string{"ebs"}},
+			{Name: aws.String("virtualization-type"), Values: []string{"hvm"}},
+			{Name: aws.String("architecture"), Values: []string{"x86_64"}},
+		},
+		MaxResults: aws.Int32(1000),
+	})
+	var images []ec2types.Image
+	for page := 0; paginator.HasMorePages(); page++ {
+		if page == 10 {
+			return "", fmt.Errorf("smoke AMI discovery exceeded 10 pages in %s", region)
+		}
+		result, err := paginator.NextPage(ctx)
+		if err != nil {
+			return "", fmt.Errorf("list smoke AMIs in %s: %w", region, err)
+		}
+		images = append(images, result.Images...)
+	}
+	id, err := selectSmokeAMI(images, requestedVersion)
+	if err != nil {
+		return "", fmt.Errorf("select smoke AMI in %s (test version %q): %w", region, requestedVersion, err)
+	}
+	return id, nil
+}
+
+func selectSmokeAMI(images []ec2types.Image, requestedVersion string) (string, error) {
+	var selected *ec2types.Image
+	for i := range images {
+		image := &images[i]
+		if image.State != ec2types.ImageStateAvailable || image.Architecture != ec2types.ArchitectureValuesX8664 ||
+			image.RootDeviceType != ec2types.DeviceTypeEbs || image.VirtualizationType != ec2types.VirtualizationTypeHvm ||
+			!smokeAMIName.MatchString(aws.ToString(image.Name)) || aws.ToString(image.ImageId) == "" {
+			continue
+		}
+		if requestedVersion != "" {
+			tags := make(map[string]string, len(image.Tags))
+			for _, tag := range image.Tags {
+				tags[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
+			}
+			if awsx.AMIMetadataTag(&awsx.AMIInfo{Tags: tags}, "DesktopctlVersion") != requestedVersion {
+				continue
+			}
+		}
+		if selected == nil || aws.ToString(image.CreationDate) > aws.ToString(selected.CreationDate) ||
+			aws.ToString(image.CreationDate) == aws.ToString(selected.CreationDate) && aws.ToString(image.ImageId) > aws.ToString(selected.ImageId) {
+			selected = image
+		}
+	}
+	if selected == nil {
+		if requestedVersion != "" {
+			return "", fmt.Errorf("no available desktopctl AMI has a visible DesktopctlVersion=%s tag; build or share a matching AMI", requestedVersion)
+		}
+		return "", fmt.Errorf("no available desktopctl AMI found")
+	}
+	return aws.ToString(selected.ImageId), nil
+}

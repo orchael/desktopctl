@@ -22,12 +22,13 @@ import (
 	"github.com/orchael/desktopctl/internal/store"
 )
 
-//go:embed remote_codex.py
+//go:embed remote_codex.py remote_daily.py
 var scripts embed.FS
 
 type executor func(context.Context, string, []string, []byte) ([]byte, error)
 
 var runCommand executor = execute
+var resolveAMI = resolveSmokeAMI
 
 // Do not include captured stderr/stdout in errors: providers may print auth.
 func execute(ctx context.Context, program string, args []string, input []byte) ([]byte, error) {
@@ -70,9 +71,10 @@ func failureCategory(output string) string {
 }
 
 type cli struct {
-	binary string
-	state  *state
-	exec   executor
+	binary       string
+	state        *state
+	exec         executor
+	hostKeyAlias string
 }
 
 func (c *cli) call(ctx context.Context, args ...string) ([]byte, error) {
@@ -136,7 +138,7 @@ func run(ctx context.Context, args []string) error {
 	reuse := flags.String("reuse", "", "reuse resources from this runner's state file")
 	clean := flags.String("cleanup", "", "terminate/delete only resources owned by this runner state file")
 	keep := flags.Bool("keep", false, "retain desktop and workspace after success (failures always retain)")
-	scenario := flags.String("scenario", "codex-auth", "scenario to run (ssh-login or codex-auth)")
+	scenario := flags.String("scenario", "codex-auth", "scenario to run (ssh-login, codex-auth, daily-components, or daily-lifecycle)")
 	timeout := flags.Duration("timeout", 30*time.Minute, "maximum time for create/readiness/scenario; cleanup gets a separate 15 minutes")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -147,7 +149,7 @@ func run(ctx context.Context, args []string) error {
 	if *reuse != "" && *clean != "" {
 		return errors.New("--reuse and --cleanup are mutually exclusive")
 	}
-	if *scenario != "codex-auth" && *scenario != "ssh-login" {
+	if *scenario != "codex-auth" && *scenario != "ssh-login" && *scenario != "daily-components" && *scenario != "daily-lifecycle" {
 		return fmt.Errorf("unknown scenario %q", *scenario)
 	}
 	if *scenario == "codex-auth" && *reuse == "" && *clean == "" && *bridge == "" {
@@ -155,6 +157,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	var s *state
 	var err error
+	var checkoutVersion, checkoutReason string
 	if *reuse != "" || *clean != "" {
 		p := *reuse
 		if *clean != "" {
@@ -214,6 +217,11 @@ func run(ctx context.Context, args []string) error {
 		if _, e = os.Stat(*key); e != nil {
 			return e
 		}
+		if err = validateScenarioSSHKey(&state{Config: *configPath, SSHKey: *key}); err != nil {
+			return err
+		}
+		// Snapshot cleanliness before a repository-local --state can make Git dirty.
+		checkoutVersion, checkoutReason = smokeCheckoutVersion(ctx, runCommand)
 		var id [8]byte
 		if _, e = rand.Read(id[:]); e != nil {
 			return e
@@ -259,6 +267,12 @@ func run(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	if *scenario == "daily-components" {
+		logStage("daily operator prerequisites")
+		if _, err := c.call(ctx, "check"); err != nil {
+			return fmt.Errorf("daily operator prerequisites before provisioning: %w", err)
+		}
+	}
 	if *reuse != "" {
 		if (!s.WorkspaceCreated && !s.WorkspaceCreateAttempted) || s.DesktopTerminated || s.WorkspaceDeleted {
 			return errors.New("state has no reusable desktop/workspace")
@@ -268,7 +282,13 @@ func run(ctx context.Context, args []string) error {
 		}
 		err = resume(ctx, c, s)
 	} else {
-		err = provision(ctx, c, s)
+		err = selectAndPinAMI(ctx, s, checkoutVersion, checkoutReason)
+		if err == nil {
+			err = provision(ctx, c, s)
+		}
+	}
+	if err == nil && s.AMIID == "" && (*scenario == "daily-components" || *scenario == "daily-lifecycle") {
+		err = errors.New("daily smoke test cannot reuse a desktop without a pinned AMI in its runner state")
 	}
 	if err == nil {
 		err = exercise(ctx, c, *bridge, *scenario)
@@ -402,8 +422,27 @@ func resume(ctx context.Context, c *cli, s *state) error {
 		if w.State != store.WorkspaceStateAvailable {
 			return errors.New("runner workspace is not available; inspect its state before retrying desktop creation")
 		}
+		if s.AMIID == "" {
+			version, reason := smokeCheckoutVersion(ctx, c.exec)
+			if err := selectAndPinAMI(ctx, s, version, reason); err != nil {
+				return err
+			}
+		}
 		return createDesktop(ctx, c, s)
 	}
+	return nil
+}
+
+func selectAndPinAMI(ctx context.Context, s *state, version, reason string) error {
+	selected, err := resolveAMI(ctx, s.Region, s.Profile, s.Config, version)
+	if err != nil {
+		return err
+	}
+	s.AMIID = selected
+	if err := s.save(); err != nil {
+		return err
+	}
+	logStage("selected AMI " + selected + " (" + reason + ")")
 	return nil
 }
 
@@ -422,7 +461,7 @@ func recoverDesktop(ctx context.Context, c *cli, s *state) error {
 		if candidate.DesktopName != s.Name || candidate.Environment != s.Environment {
 			continue
 		}
-		if found != nil || candidate.DesktopID == "" || candidate.WorkspaceID != s.WorkspaceID || candidate.WorkspaceName != s.Name || candidate.GitHubOwner != s.Owner || !sameRepo(candidate.Repos, s.Repo) || !createdDuringRun(candidate.CreatedAt, s.StartedAt) || candidate.State == store.StateTerminated {
+		if found != nil || candidate.DesktopID == "" || candidate.WorkspaceID != s.WorkspaceID || candidate.WorkspaceName != s.Name || candidate.GitHubOwner != s.Owner || !sameRepo(candidate.Repos, s.Repo) || (s.AMIID != "" && candidate.AMIID != s.AMIID) || !createdDuringRun(candidate.CreatedAt, s.StartedAt) || candidate.State == store.StateTerminated {
 			return errors.New("desktop name collision does not identify one live desktop created for this runner workspace")
 		}
 		copy := candidate
@@ -445,8 +484,11 @@ func recoverDesktop(ctx context.Context, c *cli, s *state) error {
 }
 
 func createDesktop(ctx context.Context, c *cli, s *state) error {
+	if s.AMIID == "" {
+		return errors.New("smoke desktop requires a resolved AMI before creation")
+	}
 	logStage("create desktop " + s.Name)
-	args := []string{"create", "--env", s.Environment, "--name", s.Name, "--github-owner", s.Owner, "--workspace-mode", "efs", "--workspace-name", s.Name, "--repo", s.Repo, "--instance-type", "m7i.large", "--json"}
+	args := []string{"create", "--env", s.Environment, "--name", s.Name, "--github-owner", s.Owner, "--workspace-mode", "efs", "--workspace-name", s.Name, "--repo", s.Repo, "--instance-type", "m7i.large", "--ami", s.AMIID, "--json"}
 	if s.NoDNS {
 		args = append(args, "--no-dns")
 	}
@@ -484,7 +526,11 @@ func createDesktop(ctx context.Context, c *cli, s *state) error {
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
 func (c *cli) remote(ctx context.Context, host, command string, input []byte) ([]byte, error) {
-	return c.exec(ctx, "ssh", []string{"-i", c.state.SSHKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(filepath.Dir(c.state.Path), "known_hosts"), host, command}, input)
+	args := []string{"-i", c.state.SSHKey, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + filepath.Join(filepath.Dir(c.state.Path), "known_hosts")}
+	if c.hostKeyAlias != "" {
+		args = append(args, "-o", "HostKeyAlias="+c.hostKeyAlias)
+	}
+	return c.exec(ctx, "ssh", append(args, host, command), input)
 }
 
 func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
@@ -492,6 +538,7 @@ func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
 	if err != nil {
 		return err
 	}
+	c.hostKeyAlias = d.InstanceID
 	host := d.SSHTarget
 	if host == "" {
 		host = "ubuntu@" + d.Hostname
@@ -527,6 +574,12 @@ func exercise(ctx context.Context, c *cli, bridge, scenario string) error {
 	}
 	if scenario == "codex-auth" {
 		return codexScenario(ctx, c, host)
+	}
+	if scenario == "daily-components" {
+		return dailyComponents(ctx, c, host)
+	}
+	if scenario == "daily-lifecycle" {
+		return dailyLifecycle(ctx, c, host)
 	}
 	if scenario == "ssh-login" {
 		logStage("verify SSH login and desktop identity")

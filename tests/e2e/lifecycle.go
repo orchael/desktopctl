@@ -25,6 +25,7 @@ type state struct {
 	Config                   string `json:"config"`
 	Profile                  string `json:"profile,omitempty"`
 	Region                   string `json:"region,omitempty"`
+	AMIID                    string `json:"ami_id,omitempty"`
 	SSHKey                   string `json:"ssh_key"`
 	NoDNS                    bool   `json:"no_dns,omitempty"`
 	DesktopID                string `json:"desktop_id,omitempty"`
@@ -87,6 +88,9 @@ func (s *state) validate() error {
 	if s.WorkspaceCreated && (s.WorkspaceID == "" || s.AccessPointID == "") {
 		return errors.New("workspace ownership identifiers missing")
 	}
+	if s.AMIID != "" && !regexp.MustCompile(`^ami-[0-9a-f]{8,17}$`).MatchString(s.AMIID) {
+		return errors.New("invalid pinned AMI ID in runner state")
+	}
 	return nil
 }
 
@@ -115,7 +119,7 @@ func validateResources(ctx context.Context, c resources, s *state) error {
 		if err != nil {
 			return err
 		}
-		if d.DesktopID != s.DesktopID || d.DesktopName != s.Name || d.Environment != s.Environment || d.WorkspaceName != s.Name || d.WorkspaceID != s.WorkspaceID || d.GitHubOwner != s.Owner || !sameRepo(d.Repos, s.Repo) {
+		if d.DesktopID != s.DesktopID || d.DesktopName != s.Name || d.Environment != s.Environment || d.WorkspaceName != s.Name || d.WorkspaceID != s.WorkspaceID || d.GitHubOwner != s.Owner || !sameRepo(d.Repos, s.Repo) || (s.AMIID != "" && d.AMIID != s.AMIID) {
 			return errors.New("live desktop identity differs from runner state; refusing mutation")
 		}
 	}

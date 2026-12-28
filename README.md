@@ -406,7 +406,34 @@ desktopctl secrets remove d-a1b2c3d4 /desktopctl/myorg/app
 
 `secrets add` verifies each new AWS Secrets Manager path exists before injection. `secrets remove` rewrites the desktop environment files without the removed paths and clears them when no configured secrets remain. The desktop must be running and reachable over SSH for these commands.
 
-The opt-in [AWS E2E runner](tests/e2e/README.md) tests Codex auth using this checkout's CLI and a locally built Linux bridgectl binary. It creates a dedicated workspace and desktop for this repository, cleans up after success, and retains failed runs. Use `--keep` to retain a successful run and `--reuse <state.json>` to test the same resources again.
+## Daily workflow smoke tests
+
+From this repository's root, build the CLI and run both opt-in scenarios against
+the dev config:
+
+```bash
+make build
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-components --timeout 45m
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
+```
+
+Use your own existing desktopctl config path with `--config` if it differs. Each
+scenario creates its own desktop and EFS workspace, then cleans them up on
+success. A failed run retains the resources and prints a state-file path. To
+clean them up after inspection, run:
+
+```bash
+scripts/e2e.sh --cleanup /path/to/state.json
+```
+
+A clean, versioned checkout uses the newest available AMI tagged with the same
+`DesktopctlVersion`; a dirty or unversioned checkout uses the newest available
+desktopctl AMI. The chosen AMI ID is pinned in the run's state file. These tests
+use AWS resources and may make billable model calls. See the
+[AWS E2E runner guide](tests/e2e/README.md) for prerequisites, assertions,
+`--keep` and `--reuse`, and the separate Codex authentication scenario.
 
 ## Installation
 

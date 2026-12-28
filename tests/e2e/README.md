@@ -1,8 +1,8 @@
 # AWS desktop E2E scenarios
 
 This opt-in runner tests a desktop against the foundation selected by its
-configuration and
-active AMI. It creates an isolated retained EFS workspace and desktop, each named
+configuration. It selects and pins an AMI for the test checkout, then creates an
+isolated retained EFS workspace and desktop, each named
 `e2e-desktopctl-<random ID>`, for this checkout's GitHub origin (or an explicit
 `--repo owner/desktopctl`). It does not use `eos-dev`, build AMIs,
 or create/destroy shared foundation infrastructure. These tests incur AWS costs.
@@ -10,8 +10,7 @@ or create/destroy shared foundation infrastructure. These tests incur AWS costs.
 For a ca-central-1 setup with a resolving desktop DNS zone, use the named XDG
 config and the SSH scenario. It needs no separate bridgectl binary and cleans
 up after success. The runner uses direct SSH and cannot test `--no-dns`
-desktops, whose hostname is only the short desktop ID. Set
-`desktop.active_ami.ca-central-1` in the config before running it:
+desktops, whose hostname is only the short desktop ID:
 
 ```bash
 scripts/e2e.sh --config ~/.config/desktopctl/config-prod-ca-central-1.yaml \
@@ -30,6 +29,61 @@ GOOS=linux GOARCH=amd64 go build -o /tmp/bridgectl-e2e ./cmd/bridgectl
 bash scripts/e2e.sh --cli /tmp/desktopctl-e2e \
   --bridgectl-binary /tmp/bridgectl-e2e --scenario codex-auth
 ```
+
+## Daily workflow smoke tests
+
+These opt-in scenarios use the same isolated desktop and EFS workspace
+ownership checks described below. Run them against a disposable configured
+foundation with a current AMI and working Codex and Claude credentials. Each
+new scenario creates its own desktop and workspace; it cleans up after success
+and retains both on failure for diagnosis.
+
+The runner searches available `desktopctl-v*` EBS/HVM x86_64 AMIs owned by the
+current account or the configured public AMI publisher in the selected region.
+When the checkout is clean and `internal/version/version.go` contains a semantic
+version, it chooses the newest AMI whose visible `DesktopctlVersion` tag matches
+that version exactly. A dirty checkout or one without a semantic version chooses
+the most recently created available desktopctl AMI, regardless of version. If no
+matching AMI is visible, the run fails before creating cloud resources. The
+selected AMI ID is saved in the state file and passed to `desktopctl create` via
+`--ami`, so config `desktop.active_ami` does not change the test image. Reuse of
+an incomplete run keeps the saved AMI ID; daily tests refuse a previously created
+desktop whose old runner state lacks an AMI pin.
+
+```bash
+make build
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-components --timeout 45m
+scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+  --cli ./bin/desktopctl --scenario daily-lifecycle --timeout 60m
+```
+
+`daily-components` checks the local operator prerequisites, desktop and
+workspace listing/status, AMI listing, HTTPS desktop URL, doctor, park preview,
+DNS delegation when enabled, and the companion app URL. It uses an SSH tunnel
+to check agent status, providers and sessions, starts and stops an isolated echo
+session through `desktopctl agent`, then runs remote probes for cloud-init,
+noVNC, desktop-web, Docker, Git, Node, Go, Python, uv, tmux, nvim, Helm,
+bridgectl health and provider inventory, Codex, Claude, OpenCode, Gemini, and
+Pilot registration. It opens Pilot's MCP stdio transport and lists tools. It
+starts real Codex and Claude sessions through bridgectl and requires an exact
+answer token, then reloads the fixture desktop's secrets and checks that the
+Bridge service recovers. Agent output and credentials are never saved or printed
+by the runner. Model calls can incur provider charges.
+
+`daily-lifecycle` writes a run-specific marker to its EFS workspace, stops and
+starts the desktop, checks the marker, then parks and unparks the desktop and
+checks the marker again. The park step deliberately releases the fixture's root
+disk; use this scenario only with the runner's own disposable fixture. The
+runner removes the marker after a successful unpark. A failure retains resources
+and prints the state-file path for inspection and explicit cleanup.
+
+These scenarios cover the everyday desktopctl workflows and runtime components.
+Foundation setup/destruction, AMI publication/deletion, desktop purge, and
+workspace deletion are administrative operations; the runner's existing
+provision/cleanup path exercises safe creation and deletion of its own fixture.
+The `codex-auth` scenario separately checks account-auth persistence and session
+behavior across `secrets reload`.
 
 Prerequisites are the normal configured CLI/AWS/Pulumi access, access to
 this repository with the configured GitHub secret, an SSH key authorized on
@@ -146,7 +200,7 @@ out of artifacts. A scenario returns an error to retain the fixture for diagnosi
 
 ```bash
 go test ./tests/e2e -cover
-# Desktop controller regressions (requires Python 3 and PyYAML):
+# Desktop controller regressions (install tests/e2e/requirements.txt in your Python environment):
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/e2e -p 'test_*.py'
 ```
 
