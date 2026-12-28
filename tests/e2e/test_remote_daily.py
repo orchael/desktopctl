@@ -31,10 +31,26 @@ class DailyRemoteTest(unittest.TestCase):
         marker = "DAILY_SMOKE_123"
         prompt = ("Reply with exactly this token and no other text: " + marker + "\n").encode()
         self.assertFalse(DAILY.provider_answered(prompt, marker))
+        self.assertFalse(DAILY.provider_answered(marker.encode(), marker))
+        self.assertFalse(DAILY.provider_answered((marker + " extra\n").encode(), marker))
         self.assertTrue(DAILY.provider_answered(prompt + (marker + "\n").encode(), marker))
         event = b'{"type":"item.completed","item":{"type":"agent_message","text":"DAILY_SMOKE_123"}}\n'
         self.assertTrue(DAILY.provider_answered(event, marker))
         self.assertFalse(DAILY.provider_answered(event, "DAILY_SMOKE_456"))
+
+    def test_split_token_with_trailing_text_is_rejected(self):
+        marker = "DAILY_SMOKE_partial"
+        script = (
+            "import sys,time; sys.stdout.write('" + marker + "'); sys.stdout.flush(); "
+            "time.sleep(0.05); sys.stdout.write(' extra\\n'); sys.stdout.flush()"
+        )
+        process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+        try:
+            with self.assertRaises(RuntimeError):
+                DAILY.await_provider_answer(process, marker, timeout=1)
+            process.wait(timeout=2)
+        finally:
+            process.stdout.close()
 
     def test_pilot_reply_uses_matching_request_id(self):
         reader, writer = os.pipe()

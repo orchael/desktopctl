@@ -115,6 +115,25 @@ func TestDailyDoctorRejectsFailedJSONAndRetries(t *testing.T) {
 	}
 }
 
+func TestDailyComponentsChecksDoctorBeforeAgentTunnels(t *testing.T) {
+	s, _ := fixture(t)
+	var calls []string
+	stop := errors.New("stop after doctor")
+	c := &cli{binary: "desktopctl", state: s, exec: func(_ context.Context, _ string, args []string, _ []byte) ([]byte, error) {
+		calls = append(calls, args[0])
+		if args[0] == "doctor" {
+			return json.Marshal(health.Report{DesktopID: s.DesktopID, Passed: true, Checks: []health.CheckResult{{Name: "ssh-port", Status: health.StatusPass}}})
+		}
+		return nil, stop
+	}}
+	if err := dailyComponents(context.Background(), c, "ubuntu@fixture.example.com"); !errors.Is(err, stop) {
+		t.Fatalf("unexpected result: %v", err)
+	}
+	if !reflect.DeepEqual(calls, []string{"doctor", "version"}) {
+		t.Fatalf("doctor did not establish SSH trust first: %v", calls)
+	}
+}
+
 func TestDailyRemoteFailureOnlyReturnsSafeLabels(t *testing.T) {
 	if got := dailyRemoteFailure([]byte("FAIL pilot-tools\n")); got != "pilot-tools" {
 		t.Fatalf("safe label = %q", got)

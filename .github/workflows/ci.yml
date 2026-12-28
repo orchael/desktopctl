@@ -41,6 +41,9 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Run E2E runner Python unit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/e2e -p 'test_*.py'
+
       - name: Verify execution image toolchain checks
         run: PYTHONDONTWRITEBYTECODE=1 python3 packer/files/test-verify-execution-toolchain.py
 

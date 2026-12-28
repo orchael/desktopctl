@@ -16,6 +16,11 @@ import (
 // runner. CLI and remote output are checked in memory, never written to state.
 func dailyComponents(ctx context.Context, c *cli, host string) error {
 	id, workspace := c.state.DesktopID, c.state.Name
+	// Doctor's SSH checks establish the host key in the operator trust store
+	// before agent tunnels use strict host-key checking.
+	if err := checkDailyDoctor(ctx, c, 10*time.Second); err != nil {
+		return err
+	}
 	for _, probe := range []struct {
 		name string
 		args []string
@@ -73,9 +78,6 @@ func dailyComponents(ctx context.Context, c *cli, host string) error {
 				return errors.New("daily agent provider list omitted Codex or Claude")
 			}
 		}
-	}
-	if err := checkDailyDoctor(ctx, c, 10*time.Second); err != nil {
-		return err
 	}
 	if !c.state.NoDNS {
 		logStage("daily DNS delegation")

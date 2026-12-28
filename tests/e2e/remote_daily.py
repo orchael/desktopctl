@@ -109,6 +109,9 @@ def await_provider_answer(process, marker, timeout=180):
             for key, _ in selector.select(timeout=1):
                 chunk = os.read(key.fileobj.fileno(), 65536)
                 if not chunk:
+                    # EOF completes a final line that had no newline.
+                    if provider_answered(buffer + b"\n", marker):
+                        return
                     raise RuntimeError("provider session closed before answering")
                 buffer = (buffer + chunk)[-1024 * 1024:]
                 # The prompt itself may be echoed by the client. Require the
@@ -122,7 +125,8 @@ def await_provider_answer(process, marker, timeout=180):
 
 def provider_answered(buffer, marker):
     clean = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buffer.decode(errors="replace"))
-    for line in clean.splitlines():
+    # Ignore the trailing fragment until a newline or EOF completes it.
+    for line in clean.split("\n")[:-1]:
         if line.strip() == marker:
             return True
         try:
