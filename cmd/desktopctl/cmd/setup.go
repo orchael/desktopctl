@@ -535,6 +535,9 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		fmt.Println("✓")
 		githubValues["ssh_private_key"] = priv
 		githubValues["ssh_public_key"] = strings.TrimSpace(pub)
+	} else if err := ensureGitHubSSHKeyRegistered(ctx, githubValues["github_token"], a.GitHubOwner,
+		githubValues["ssh_private_key"], githubValues["ssh_public_key"]); err != nil {
+		return fmt.Errorf("verify existing GitHub SSH key: %w", err)
 	}
 
 	if updateToken || rotateGitHubKey {
@@ -869,7 +872,8 @@ func registerGitHubSSHKey(ctx context.Context, token, title, pubKey string) erro
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

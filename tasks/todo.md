@@ -17,3 +17,26 @@ Revert the dependency/CI commit and restore the previously pinned Console worker
 
 ## Outcome
 Root Go tests and all three nested Pulumi module checks passed locally. The desktop module currently has no test files, so its check compiles the program. CI now checks each module explicitly.
+
+
+# Task: Verify reused GitHub SSH keys during setup
+
+## Context
+A desktop failed to clone private repositories because setup had reused a complete AWS secret without checking whether GitHub still had its SSH public key.
+
+## Scope
+Check the stored key pair and GitHub account registration in interactive and noninteractive `desktopctl setup`; register the existing key when missing.
+
+## Acceptance Criteria
+- [x] Reused matching keys remain unchanged when already registered.
+- [x] A missing key is registered once, without rotating or rewriting the AWS secret.
+- [x] Invalid key pairs and insufficient GitHub key permissions stop setup before continuing.
+
+## Test Strategy
+Focused command package tests cover registered, missing, forbidden and mismatched keys. The full command package test suite runs locally; root CI will cover the branch after PR creation.
+
+## Rollback Strategy
+Revert the setup verification commit; existing AWS secrets and GitHub keys are not removed.
+
+## Outcome
+The reused-key path now checks GitHub account keys before setup succeeds. The key registration API call has a bounded timeout.
