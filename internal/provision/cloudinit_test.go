@@ -814,7 +814,7 @@ func TestRenderCloudInitClaudeWorkspaceTrust(t *testing.T) {
 		trust := strings.Index(out, command)
 		clone := strings.Index(out, "# --- clone repositories ---")
 		start := strings.Index(out, "systemctl --user start bridgectl")
-		if !(0 <= guard && guard < owner && owner < seed && seed < trust && trust < clone && clone < start) || strings.Count(out, command) != 1 {
+		if guard < 0 || guard >= owner || owner >= seed || seed >= trust || trust >= clone || clone >= start || strings.Count(out, command) != 1 {
 			t.Fatalf("unsafe Claude provisioning order for version %q", version)
 		}
 	}
