@@ -187,6 +187,9 @@ func runNonInteractiveSetup(cmd *cobra.Command) error {
 			return fmt.Errorf("register GitHub SSH key: %w", err)
 		}
 		github["ssh_private_key"], github["ssh_public_key"] = priv, strings.TrimSpace(pub)
+	} else if err := ensureGitHubSSHKeyRegistered(ctx, token, a.GitHubOwner,
+		github["ssh_private_key"], github["ssh_public_key"]); err != nil {
+		return fmt.Errorf("verify existing GitHub SSH key: %w", err)
 	}
 	github["github_token"] = token
 	if err := importEC2KeyPair(ctx, awsCfg, a.SSHKeyName, strings.TrimSpace(string(publicKey)), !sameIdentity && !setupAllowExisting); err != nil {

@@ -261,7 +261,11 @@ Recommended token scopes (required scopes are marked):
 Run `desktopctl setup` to configure credentials. The wizard:
 
 1. Collects your AWS region/profile, GitHub owner, and git identity.
-2. Generates and registers a GitHub Ed25519 SSH key pair when one is missing or rotation is requested.
+2. Generates and registers a GitHub Ed25519 SSH key pair when one is missing
+   or rotation is requested. When reusing a stored pair, setup checks that the
+   public key matches the private key and is still registered with the token
+   owner's GitHub account. It registers a missing key again. A token without SSH
+   key listing or registration permission stops setup with an error.
 3. Stores a JSON secret in AWS Secrets Manager at `/desktopctl/<env>/<region>/<owner>/github`:
    ```json
    {
