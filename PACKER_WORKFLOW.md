@@ -11,7 +11,7 @@ runtime-only work: TLS certificates, secret injection, workspace setup, and repo
 Review `packer/variables.pkrvars.hcl` before building:
 
 ```hcl
-bridgectl_version = "v1.13.2"
+bridgectl_version = "v1.14.2"
 ballast_version   = "v6.0.0"
 bilge_version     = "v2.2.4"
 bilge_sha256      = "adf4c022a64b727d104ee1ccac3966f0731fca920053ae1b7c32c13feca1fb6c"

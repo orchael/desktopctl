@@ -306,6 +306,31 @@ Desktopctl records the enrollment secret's ARN with the desktop so later
 `secrets add` calls can reject name and ARN aliases even after the enrollment
 secret is retired.
 
+### Optional Claude Code workspace trust
+
+An operator can grant Claude Code trust for the empty local `/workspace` when
+creating a standard desktop. Only enable this if you trust everyone with
+write access, including members of the `desktop` group and ACL writers.
+Future content in a trusted directory can include executable hooks.
+
+```bash
+desktopctl create --github-owner myorg --trust-claude-workspace
+```
+
+Use a rebuilt AMI with bridgectl 1.14.2 or newer, or use a base image with
+`--bootstrap-packages` once 1.14.2 is available in the package repository.
+The option requires a stable, numeric package version. An existing AMI keeps
+its own package version. The option defaults off and the console does not
+supply it. Retained EFS workspaces and isolated execution hosts reject it.
+
+After seeding the Ubuntu user's Claude settings, cloud-init runs
+`bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace`
+as `ubuntu` before repository clones and daemon startup. Provisioning stops
+if the workspace is mounted separately, contains files, or fails the trust
+checks. This writes one Claude project entry. It leaves workspace permissions,
+Bridge project approvals, and tool permissions unchanged. Configure Bridge
+machine enrollment separately as described above.
+
 ### Noninteractive setup
 
 `setup --non-interactive` takes values from command flags, environment
@@ -621,7 +646,7 @@ The CLI looks for `packer/variables.pkrvars.hcl` by default (override with `--va
 ```hcl
 # packer/variables.pkrvars.hcl
 aws_region              = "us-east-2"   # dev region; use us-east-1 for prod, us-west-2 for test
-bridgectl_version       = "v1.13.2"
+bridgectl_version       = "v1.14.2"
 ballast_version         = "v6.0.0"
 ballast_sha256          = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version           = "v2.2.4"
@@ -634,7 +659,7 @@ go_version              = "1.26.0"
 uv_version              = "0.12.3"
 ```
 
-Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.13.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. In the companion app create form, enter the same value in **Bridgectl package version for an older AMI**. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
+Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.14.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. In the companion app create form, enter the same value in **Bridgectl package version for an older AMI**. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
 
 The AMI also bakes Playwright `1.63.0` and its matching Chromium and headless browser into `/opt/desktopctl/playwright-browsers`. `PLAYWRIGHT_BROWSERS_PATH` is set for desktop logins and systemd services; project tests still use their own `@playwright/test` dependency. To reuse the baked browser without downloads, pin the project to the same Playwright version and run its normal test command. A different Playwright version may require a different browser revision; install that revision into a project-specific path or update the AMI pin and rebuild. The Packer bake launches headless Chromium as `ubuntu`, and a fresh desktop should be checked with a minimal project-local test using `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and network access disabled. Existing desktops need replacement with the new AMI. GitHub-hosted CI continues installing Chromium separately.
 

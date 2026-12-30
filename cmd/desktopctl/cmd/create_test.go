@@ -208,6 +208,15 @@ func TestResolveBridgeEnrollmentSecret(t *testing.T) {
 	}
 }
 
+func TestCreateReadinessReasonClaudeTrust(t *testing.T) {
+	if got := createReadinessReason("", false, "", true, false); got != "claude-workspace" {
+		t.Fatalf("expected to wait for trust provisioning, got %q", got)
+	}
+	if got := createReadinessReason("", false, "", true, true); got != "" {
+		t.Fatalf("expected deferred readiness, got %q", got)
+	}
+}
+
 func TestCreateReadinessReasonBridgeEnrollment(t *testing.T) {
 	for _, tc := range []struct {
 		name, profile, bridgeSecret, want string
@@ -220,7 +229,7 @@ func TestCreateReadinessReasonBridgeEnrollment(t *testing.T) {
 		{"unconfigured", "", "", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := createReadinessReason(tc.profile, tc.bootstrapPackages, tc.bridgeSecret, tc.deferReadiness); got != tc.want {
+			if got := createReadinessReason(tc.profile, tc.bootstrapPackages, tc.bridgeSecret, false, tc.deferReadiness); got != tc.want {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
 			}
 		})
@@ -464,6 +473,9 @@ func TestCreateCmd_workspaceFlagsRegistered(t *testing.T) {
 	}
 	if flag := createCmd.Flags().Lookup("workspace-name"); flag == nil {
 		t.Fatal("workspace-name flag not registered")
+	}
+	if flag := createCmd.Flags().Lookup("trust-claude-workspace"); flag == nil || flag.DefValue != "false" {
+		t.Fatal("Claude workspace trust must be an explicit opt-in")
 	}
 }
 

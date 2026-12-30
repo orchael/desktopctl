@@ -766,7 +766,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 
 func TestBridgectlReleasePin(t *testing.T) {
 	// AUTH-5: image builds and boot-time validation must target the same release.
-	const want = "v1.13.2"
+	const want = "v1.14.2"
 	if BridgectlVersion != want {
 		t.Errorf("CLI bridge pin = %q, want %q", BridgectlVersion, want)
 	}
@@ -786,8 +786,105 @@ func TestBridgectlReleasePin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
-			t.Errorf("cloud-init must require package 1.13.2 (preinstalled=%v)", preinstalled)
+		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.14.2"`) {
+			t.Errorf("cloud-init must require package 1.14.2 (preinstalled=%v)", preinstalled)
+		}
+	}
+}
+
+func TestRenderCloudInitClaudeWorkspaceTrust(t *testing.T) {
+	const command = "sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1"
+	for _, version := range []string{"", "1.14.1"} {
+		out, err := RenderCloudInit(&BootstrapConfig{PackagesPreInstalled: true, BridgePackageVersion: version})
+		if err != nil || strings.Contains(out, "trust-claude-workspace") {
+			t.Fatalf("default bootstrap with version %q must leave Claude trust alone: %v", version, err)
+		}
+	}
+	for _, version := range []string{"", "1.14.2", "1.15.0", "2.0.0"} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID: "d-trust", Repos: []string{"github.com/acme/app"}, TrustClaudeWorkspace: true,
+			PackagesPreInstalled: version != "", BridgePackageVersion: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
+		owner := strings.Index(out, "chown ubuntu:ubuntu /workspace")
+		seed := strings.Index(out, "config['hasCompletedOnboarding'] = True")
+		trust := strings.Index(out, command)
+		clone := strings.Index(out, "# --- clone repositories ---")
+		start := strings.Index(out, "systemctl --user start bridgectl")
+		if !(0 <= guard && guard < owner && owner < seed && seed < trust && trust < clone && clone < start) || strings.Count(out, command) != 1 {
+			t.Fatalf("unsafe Claude provisioning order for version %q", version)
+		}
+	}
+}
+
+func TestClaudeWorkspaceTrustRefusesUnsafeBootstrap(t *testing.T) {
+	for _, cfg := range []BootstrapConfig{
+		{WorkspacePath: "/home/ubuntu"}, {WorkspaceMode: "efs"}, {WorkspaceName: "retained"},
+		{EFSFileSystemID: "fs-123"}, {EFSAccessPointID: "fsap-123"},
+		{BridgePackageVersion: "1.14.1"}, {BridgePackageVersion: "1.13.20"},
+		{BridgePackageVersion: "1.14.2~rc1"}, {BridgePackageVersion: "1.14"},
+	} {
+		cfg.TrustClaudeWorkspace = true
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Errorf("accepted unsafe trust request: %+v", cfg)
+		}
+	}
+	_, err := RenderExecutionCreateCloudInit(&BootstrapConfig{
+		TrustClaudeWorkspace: true, BridgeEnrollmentSecretPath: "/bridge", BridgePackageVersion: "1.14.2",
+		NoDNS: true, PackagesPreInstalled: true, AWSRegion: "us-east-1", GitHubOwner: "acme",
+	})
+	if err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("execution bootstrap did not reject Claude trust: %v", err)
+	}
+}
+
+func TestClaudeWorkspaceTrustStopsOnFailure(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{TrustClaudeWorkspace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, entry := range doc.RunCmd {
+		if block, ok := entry.(string); ok && strings.Contains(block, "provider trust-claude-workspace") {
+			script = block
+		}
+	}
+	if script == "" {
+		t.Fatal("missing Claude trust command")
+	}
+	const stubs = `
+dpkg-query() { echo "$VERSION"; }
+sudo() {
+  case "$4" in
+    /usr/bin/find) printf %s "$ENTRY" ;;
+    /usr/bin/bridgectl) echo called; return "$RESULT" ;;
+    *) exit 2 ;;
+  esac
+}
+`
+	for _, tc := range []struct {
+		version, entry, result, want string
+		success                      bool
+	}{
+		{"1.14.2", "", "0", "called\nready\n", true},
+		{"1.14.1", "", "0", "", false},
+		{"1.14.2", "x", "0", "", false},
+		{"1.14.2", "", "1", "called\n", false},
+	} {
+		cmd := exec.Command("bash", "-c", stubs+script+"\necho ready\n")
+		cmd.Env = []string{"VERSION=" + tc.version, "ENTRY=" + tc.entry, "RESULT=" + tc.result}
+		output, err := cmd.Output()
+		if (err == nil) != tc.success || string(output) != tc.want {
+			t.Fatalf("trust step %+v: output %q, error %v", tc, output, err)
 		}
 	}
 }

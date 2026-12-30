@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"text/template"
 
@@ -32,7 +33,7 @@ var runnerAgentContextScript string
 
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
-	BridgectlVersion      = "v1.13.2"
+	BridgectlVersion      = "v1.14.2"
 	DefaultNoVNCHTTPPort  = 8080
 	DefaultNoVNCHTTPSPort = 8443
 )
@@ -48,6 +49,7 @@ type BootstrapConfig struct {
 	WorkspacePath              string
 	WorkspaceMode              string
 	WorkspaceName              string
+	TrustClaudeWorkspace       bool `json:",omitempty"`
 	EFSFileSystemID            string
 	EFSAccessPointID           string
 	BridgePort                 int
@@ -287,6 +289,13 @@ runcmd:
     )
 {{- else}}
   - mkdir -p {{ .WorkspacePath }}
+{{- if .TrustClaudeWorkspace}}
+  - |
+    if [ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]; then
+      echo "ERROR: Claude trust requires a local /workspace on the root filesystem" >&2
+      exit 1
+    fi
+{{- end}}
   - chown ubuntu:ubuntu {{ .WorkspacePath }}
 {{- end}}
   - desktopctl-ts "workspace_ready"
@@ -1049,7 +1058,7 @@ runcmd:
 
   # --- suppress Claude Code first-run onboarding (blocks non-interactive use) ---
   - |
-    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'
+    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'{{ if .TrustClaudeWorkspace }} || exit 1{{ end }}
     import json
     import os
     import tempfile
@@ -1153,6 +1162,22 @@ runcmd:
     sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/opt/flutter/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin \
       /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
     ) || exit 1
+
+{{- if .TrustClaudeWorkspace}}
+  # --- operator requested Claude trust for a clean local workspace ---
+  - |
+    installed=$(dpkg-query -W -f='${Version}' bridgectl) || exit 1
+    if [ "$installed" != "{{ .BridgePackageVersion }}" ]; then
+      echo "ERROR: unexpected bridgectl package for Claude trust" >&2
+      exit 1
+    fi
+    entry=$(sudo -H -u ubuntu /usr/bin/find /workspace -mindepth 1 -maxdepth 1 -printf x -quit) || exit 1
+    if [ -n "$entry" ]; then
+      echo "ERROR: Claude trust requires an empty /workspace" >&2
+      exit 1
+    fi
+    sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1
+{{- end}}
 
   # --- clone repositories ---
 {{ range .Repos }}
@@ -1483,6 +1508,16 @@ runcmd:
 final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 `
 
+// Only stable, numeric bridgectl package releases provide a known trust command.
+func supportsClaudeWorkspaceTrust(version string) bool {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch); err != nil ||
+		fmt.Sprintf("%d.%d.%d", major, minor, patch) != version || minor < 0 || patch < 0 {
+		return false
+	}
+	return major > 1 || major == 1 && (minor > 14 || minor == 14 && patch >= 2)
+}
+
 // RenderCloudInit renders the cloud-init user-data for the given config.
 func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	if cfg.BridgePackageVersion != "" && !executionBridgePackageVersion.MatchString(cfg.BridgePackageVersion) {
@@ -1588,6 +1623,15 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
 	if cfg.BridgePackageVersion != "" {
 		bridgePackageVersion = cfg.BridgePackageVersion
+	}
+	if cfg.TrustClaudeWorkspace {
+		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
+			cfg.EFSFileSystemID != "" || cfg.EFSAccessPointID != "" {
+			return "", errors.New("provisioning Claude trust requires a fresh local /workspace")
+		}
+		if !supportsClaudeWorkspaceTrust(bridgePackageVersion) {
+			return "", errors.New("provisioning Claude trust requires a stable bridgectl release 1.14.2 or newer")
+		}
 	}
 	data := templateData{
 		BootstrapConfig:          cfg,

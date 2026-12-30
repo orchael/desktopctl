@@ -65,6 +65,7 @@ var (
 	createPreview                bool
 	createWorkspaceMode          string
 	createWorkspaceName          string
+	createTrustClaudeWorkspace   bool
 	createEnv                    string
 	createAMI                    string
 	createBridgePackageVersion   string
@@ -122,6 +123,7 @@ func init() {
 	createCmd.Flags().StringVar(&createBridgeEnrollmentSecret, "bridge-enrollment-secret", "", "AWS Secrets Manager path for one-time bridgectl Bridge enrollment (overrides agent.bridge_enrollment_secret; empty disables)")
 	createCmd.Flags().BoolVar(&createPreview, "preview", false, "preview infrastructure changes without applying")
 	createCmd.Flags().StringVar(&createWorkspaceMode, "workspace-mode", workspaceModeLocal, "workspace storage mode (local|efs)")
+	createCmd.Flags().BoolVar(&createTrustClaudeWorkspace, "trust-claude-workspace", false, "trust all writers to the empty local /workspace for Claude Code before cloning repositories (requires bridgectl 1.14.2+)")
 	createCmd.Flags().StringVar(&createWorkspaceName, "workspace-name", "", "existing retained EFS workspace to mount at /workspace")
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
 	createCmd.Flags().StringVar(&createAMI, "ami", "", "override active AMI ID for this region (optional)")
@@ -156,6 +158,9 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
+	if createTrustClaudeWorkspace && (createBootstrapProfile != "standard" || strings.TrimSpace(createWorkspaceMode) != workspaceModeLocal) {
+		return errors.New("--trust-claude-workspace requires a standard desktop with a local workspace")
+	}
 	if cfg.Desktop.PublicNoVNCHTTP01Handoff && (!cfg.Desktop.PublicNoVNC || !createDeferReadiness && !createPreview) {
 		return errors.New("public noVNC HTTP-01 handoff requires public noVNC and --defer-readiness")
 	}
@@ -798,6 +803,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		GitHubOwner:                owner,
 		Repos:                      req.Repos,
 		WorkspacePath:              "/workspace",
+		TrustClaudeWorkspace:       createTrustClaudeWorkspace,
 		BridgePort:                 cfg.Agent.BridgePort,
 		BridgeEnrollmentSecretPath: bridgeEnrollmentSecret,
 		DesktopProfile:             desktopProfile,
@@ -1097,7 +1103,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	var profileRunner profileBootstrapRunner
-	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createDeferReadiness)
+	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createTrustClaudeWorkspace, createDeferReadiness)
 	if readinessReason != "" {
 		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
 		if err != nil {
@@ -1261,7 +1267,7 @@ func resolveBridgeEnrollmentSecret(configured, override string, changed bool) st
 	return configured
 }
 
-func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, deferReadiness bool) string {
+func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, trustClaudeWorkspace, deferReadiness bool) string {
 	if deferReadiness {
 		return ""
 	}
@@ -1273,6 +1279,9 @@ func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollm
 	}
 	if bridgeEnrollmentSecret != "" {
 		return "bridge-enrollment"
+	}
+	if trustClaudeWorkspace {
+		return "claude-workspace"
 	}
 	return ""
 }
