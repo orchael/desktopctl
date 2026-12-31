@@ -326,7 +326,8 @@ New AMIs also include a pinned stable Visual Studio Code package from Microsoft'
 
 New AMIs include `tfenv` through Linuxbrew with Terraform 1.16.5 installed and selected as the `ubuntu` user's default. The version comes from `terraform_version` in `packer/variables.pkrvars.hcl`. Run `tfenv install <version>` and `tfenv use <version>` to change it.
 
-The script checks twelve items and prints `[OK]`, `[FAIL]`, or `[WARN]` for each:
+The script checks twelve baseline items and the verified Codex runtime when its
+helper is installed. It prints `[OK]`, `[FAIL]`, or `[WARN]` for each:
 
 | Check | What it verifies |
 |---|---|
@@ -342,6 +343,7 @@ The script checks twelve items and prints `[OK]`, `[FAIL]`, or `[WARN]` for each
 | `/workspace` policy | Bridge `allowed_paths` includes `/workspace` |
 | systemd user service | `bridgectl.service` is installed for the `ubuntu` user |
 | Bridge health | Bridge responds on `127.0.0.1:9445` |
+| Verified Codex runtime | When configured, the native Codex and Code Mode host have the pinned hashes and permissions; ordinary Node-backed providers report `[WARN] not configured` |
 
 The script exits `0` if all checks pass and `1` if any `[FAIL]` item is found. `[WARN]` items are informational and do not cause a non-zero exit.
 

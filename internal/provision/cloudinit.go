@@ -1213,8 +1213,14 @@ runcmd:
 {{- end}}
 
 {{- if .ManagedProviderSetup}}
-  # --- opt-in provider settings, separate from onboarding and enrollment ---
+  # --- managed provider settings, separate from onboarding and enrollment ---
   - |
+    # A desktop profile may already have started bridgectl. Stop its old
+    # process before changing provider launchers and approval environment.
+    uid=$(id -u ubuntu)
+    if systemctl is-active --quiet user@${uid}.service; then
+      sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${uid} systemctl --user stop bridgectl.service || exit 1
+    fi
     cat >/usr/local/bin/desktopctl-verified-approvals <<'PY' || exit 1
 {{ indent 4 .VerifiedApprovalsScript }}
     PY
@@ -1375,7 +1381,7 @@ runcmd:
 {{- if .ManagedProviderSetup}}
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl
-    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user restart bridgectl
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user is-active --quiet bridgectl
 {{- else}}
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload || echo "WARNING: daemon-reload failed; user bus may not be ready yet"

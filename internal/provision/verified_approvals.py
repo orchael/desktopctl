@@ -107,8 +107,10 @@ def check_configured_codex(path=None):
     binary = config["providers"]["codex"]["binary"]
     if binary == str(CODEX):
         check_codex()
+        return True
     elif not isinstance(binary, str) or binary.startswith("/opt/desktopctl-verified/"):
         raise ValueError("unexpected verified Codex launcher")
+    return False
 
 
 def check_claude():
@@ -212,7 +214,7 @@ def main():
     if args.install_codex and args.check_codex is None and os.geteuid() == 0 and not selected:
         install_codex()
     elif args.check_codex is not None and not args.install_codex and not selected:
-        check_configured_codex(Path(args.check_codex))
+        print("verified" if check_configured_codex(Path(args.check_codex)) else "not-configured")
     elif not args.install_codex and args.check_codex is None and os.geteuid() != 0 and selected:
         configure(CONFIG, args.codex, args.claude, args.workspace_edits)
     else:

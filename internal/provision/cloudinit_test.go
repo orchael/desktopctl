@@ -801,7 +801,7 @@ func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
 	check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper" --workspace-edits || exit 1`)
 	guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
 	clone := strings.Index(out, "# --- clone repositories ---")
-	if !strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") || guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user start bridgectl") {
+	if !strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") || guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user restart bridgectl") {
 		t.Fatal("workspace checks must run on a local empty desktop before clone and startup")
 	}
 	for _, disabled := range []string{`/usr/bin/python3 -I "$helper" --install-codex`, "APPROVALS=1", "trust-claude-workspace"} {
@@ -889,10 +889,11 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		}
 		check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper"`+tc.args+" || exit 1")
 		unit := strings.Index(out, "zzz-approvals.conf")
-		start := strings.Index(out, "systemctl --user start bridgectl")
+		stop := strings.Index(out, "systemctl --user stop bridgectl.service || exit 1")
+		start := strings.Index(out, "systemctl --user restart bridgectl")
 		active := strings.Index(out, "systemctl --user is-active --quiet bridgectl")
 		enroll := strings.Index(out, "# --- enroll this desktop in Bridge")
-		if install >= check || check >= unit || unit >= start || start >= active || active >= enroll {
+		if stop < 0 || stop >= check || (install >= 0 && (stop >= install || install >= check)) || check >= unit || unit >= start || start >= active || active >= enroll {
 			t.Fatalf("incorrect daemon approval sequence for %+v", tc)
 		}
 		var doc struct {

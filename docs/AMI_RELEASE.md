@@ -114,7 +114,13 @@ from pathlib import Path
 import sys
 import yaml
 config = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(Path(config["desktop"]["ssh_key_path"]).expanduser())
+key = (config.get("desktop") or {}).get("ssh_key_path")
+if not key:
+    key = next((str(path) for name in ("id_ed25519", "id_rsa")
+                if (path := Path.home() / ".ssh" / name).is_file()), "")
+if not key or not Path(key).expanduser().is_file():
+    raise SystemExit("configured SSH key is unavailable")
+print(Path(key).expanduser())
 PY
 )
 printf 'Local smoke desktop name: %s\n' "$local_name"

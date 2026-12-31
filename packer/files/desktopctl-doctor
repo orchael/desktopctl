@@ -261,8 +261,12 @@ fi
 # The native Codex launcher uses a separately downloaded Code Mode host. A
 # version probe of the main executable cannot detect a missing companion.
 if [ -x /usr/local/bin/desktopctl-verified-approvals ]; then
-  if /usr/bin/python3 -I /usr/local/bin/desktopctl-verified-approvals --check-codex "$CONFIG_FILE" >/dev/null 2>&1; then
-    _ok "Verified Codex runtime: configured executable and companion valid"
+  if _codex_check=$(/usr/bin/python3 -I /usr/local/bin/desktopctl-verified-approvals --check-codex "$CONFIG_FILE" 2>/dev/null); then
+    case "$_codex_check" in
+      verified) _ok "Verified Codex runtime: configured executable and companion valid" ;;
+      not-configured) _warn "Verified Codex runtime: not configured" ;;
+      *) _fail "Verified Codex runtime: unexpected health-check result" ;;
+    esac
   else
     _fail "Verified Codex runtime: executable or Code Mode host missing or invalid"
   fi

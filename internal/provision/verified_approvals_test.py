@@ -170,11 +170,11 @@ class ProvisioningTest(unittest.TestCase):
     @patch.object(policy, "check_codex")
     def test_health_check_verifies_configured_native_runtime(self, check):
         with patch.object(policy, "CONFIG", self.path):
-            policy.check_configured_codex()
+            self.assertFalse(policy.check_configured_codex())
             check.assert_not_called()
             self.config["providers"]["codex"].update(binary=str(policy.CODEX), args=[])
             self.write_config()
-            policy.check_configured_codex()
+            self.assertTrue(policy.check_configured_codex())
             check.assert_called_once_with()
             self.config["providers"]["codex"]["binary"] = str(policy.HOST)
             self.write_config()
@@ -187,7 +187,8 @@ class ProvisioningTest(unittest.TestCase):
     @patch.object(policy, "check_configured_codex")
     def test_health_check_is_read_only_for_desktop_user(self, check):
         with patch.object(policy.sys, "argv", ["verified_approvals", "--check-codex", str(self.path)]), \
-             patch.object(policy.os, "geteuid", return_value=1000):
+             patch.object(policy.os, "geteuid", return_value=1000), \
+             contextlib.redirect_stdout(io.StringIO()):
             policy.main()
         check.assert_called_once_with(self.path)
         with patch.object(policy.sys, "argv", ["verified_approvals", "--install-codex"]), \
