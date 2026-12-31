@@ -133,15 +133,16 @@ func waitProfilePoll(ctx context.Context, interval time.Duration) error {
 	}
 }
 
-func completeCreateReadiness(ctx context.Context, mgr *desktop.Manager, desktopID, desktopProfile, instanceID string, runner profileBootstrapRunner, interval time.Duration) error {
-	if desktopProfile != "" {
+func completeCreateReadiness(ctx context.Context, mgr *desktop.Manager, desktopID, readinessReason, instanceID string, runner profileBootstrapRunner, interval time.Duration) error {
+	if readinessReason != "" {
 		if err := waitForProfileBootstrap(ctx, runner, instanceID, interval); err != nil {
 			recordCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			message := "desktop bootstrap failed: " + err.Error()
 			phase := "desktop-profile"
-			if desktopProfile == "bridge-enrollment" {
-				phase = "bridge-enrollment"
+			switch readinessReason {
+			case "bootstrap-packages", "bridge-enrollment", "claude-workspace", "managed-providers":
+				phase = readinessReason
 			}
 			if recordErr := mgr.RecordFailure(recordCtx, desktopID, phase, message); recordErr != nil {
 				return fmt.Errorf("%s; also failed to record fleet state: %w", message, recordErr)
