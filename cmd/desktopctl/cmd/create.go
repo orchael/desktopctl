@@ -68,6 +68,7 @@ var (
 	createEnv                    string
 	createAMI                    string
 	createBridgePackageVersion   string
+	createBridgeMCPEnvironment   string
 	createVolumeSize             int
 	createSwapSize               int
 	createAVDs                   []string
@@ -126,6 +127,7 @@ func init() {
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
 	createCmd.Flags().StringVar(&createAMI, "ami", "", "override active AMI ID for this region (optional)")
 	createCmd.Flags().StringVar(&createBridgePackageVersion, "bridge-package-version", "", "exact bridgectl Debian package version when a selected AMI has no visible BridgeVersion tag")
+	createCmd.Flags().StringVar(&createBridgeMCPEnvironment, "bridge-mcp-environment", "", "Bridge MCP user endpoint (dev|prod; defaults to desktop environment)")
 	createCmd.Flags().IntVar(&createVolumeSize, "volume-size", 0, "root EBS volume size in GiB (default: "+fmt.Sprintf("%d", config.DefaultVolumeSize)+" for normal desktops, "+fmt.Sprintf("%d", config.DefaultMobileVolumeSize)+" for mobile/AVD; overridden by desktop.volume_size in config)")
 	createCmd.Flags().IntVar(&createSwapSize, "swap-size", 0, "swap file size in GiB (default: min(instance memory, 16); 0 = auto; -1 = disable)")
 	createCmd.Flags().StringArrayVar(&createAVDs, "avd", nil, "Android Virtual Device to create at boot: name:image[:device] (repeatable; quote the value to protect semicolons, e.g. --avd 'flutter_dev:system-images;android-35;google_apis;x86_64:pixel_6')")
@@ -824,6 +826,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		StepCAClients:              stepCAClients,
 		AWSRegion:                  cfg.AWS.Region,
 		Environment:                env,
+		BridgeMCPEnvironment:       createBridgeMCPEnvironment,
 		WorkspaceMode:              createWorkspaceMode,
 		WorkspaceName:              createWorkspaceName,
 		PackagesPreInstalled:       preinstalled,

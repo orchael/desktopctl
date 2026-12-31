@@ -62,4 +62,4 @@ The default matrix and removed flags have focused Go tests. `go test ./...` pass
 Revert the consolidated PR before release, or select an earlier known-good AMI for new desktops. Existing desktops are not changed by the CLI branch alone.
 
 ## Outcome
-The compatibility matrix is implemented. Live desktop validation is scheduled after the consolidated PR and a private branch AMI are available.
+The compatibility matrix now defaults remote review on managed 1.14.3 images. The version pin is updated and the latest main changes are merged. Live desktop validation is scheduled after the consolidated PR and a private branch AMI are available.

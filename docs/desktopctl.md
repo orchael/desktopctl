@@ -8,6 +8,8 @@ During provisioning, desktopctl writes a short runner briefing into the desktop 
 
 desktopctl also registers Pilot for Claude and both Codex homes. Codex sets `default_tools_approval_mode = "approve"` on the Pilot server, which covers every Pilot tool unless a per-tool override is later added. Claude allows `mcp__pilot__*`. Provisioning verifies those settings with `desktopctl-pilot-mcp-setup --status`; the selected profile should leave the Pilot registration and approvals alone. [Codex documents the server-wide approval setting](https://learn.chatgpt.com/docs/extend/mcp), and [Claude documents MCP permission patterns](https://code.claude.com/docs/en/settings).
 
+desktopctl also registers the public `orchael-bridge` HTTP MCP server in Claude and both Codex homes during cloud-init. Production desktops use `https://bridge.orchael.com/mcp`; other environments use `https://bridge.orchael.dev/mcp`. Pass `create --bridge-mcp-environment prod` when a DEV desktop needs the production MCP endpoint. This registers a user-level endpoint only. It sets `mcp_oauth_credentials_store = "file"` in both Codex homes so MCP status and login do not wait on the desktop's Secret Service. Each desktop user signs in to Bridge separately with `claude mcp login orchael-bridge` and `codex mcp login orchael-bridge` in each Codex home they use. Codex selects dynamic client registration automatically when the authorization server advertises it and does not advertise a usable CIMD option. Bridge OAuth requires a linked Orchael user and dynamic client registration in the selected environment. The installation uses no Bridge service-account secret and grants no automatic MCP tool approvals. Rerun `desktopctl-bridge-mcp-setup --home /home/ubuntu --environment prod --status` on a production desktop to check the registration. An existing `orchael-bridge` entry with a different URL is reported rather than overwritten.
+
 Only the section between `desktopctl:runner-context` markers is managed by desktopctl. Ballast, profile, and operator instructions outside that section survive a rerun. Project instructions stay in the repository. If an agent tool is installed or removed after provisioning, rerun `sudo -H -u ubuntu env PATH=/home/ubuntu/.local/bin:/home/ubuntu/.pyenv/shims:/home/linuxbrew/.linuxbrew/bin:/usr/local/go/bin:/opt/flutter/bin:/opt/android-sdk/platform-tools:/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:/snap/bin /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace /workspace` to refresh the detected list. Pass `--profile-context <profile-directory>/agent-context.md` to retain the selected profile's briefing. Start a new agent session to load the refreshed instructions.
 
 ---
@@ -288,7 +290,7 @@ When a new `bridgectl` package is published:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bridgectl=1.14.2
+sudo apt-get install -y bridgectl=1.14.3
 sudo env INSTALL_DIR=/opt/bridgectl /usr/lib/bridgectl/install-provider-runtime
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user daemon-reload
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user restart bridgectl
@@ -359,7 +361,7 @@ If doctor reports the update prompt setting as missing, run `sudo -u ubuntu pyth
 desktopctl bridge doctor
 =========================
 
-[OK]   Package version: bridgectl 1.14.2
+[OK]   Package version: bridgectl 1.14.3
 [OK]   Service state: active
 [OK]   Port 9445: bound to 127.0.0.1
 [OK]   Node.js: v24.2.0

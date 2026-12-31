@@ -13,7 +13,7 @@ packer {
 
 variable "bridgectl_version" {
   type        = string
-  description = "bridgectl release tag (e.g. v1.14.2)"
+  description = "bridgectl release tag (e.g. v1.14.3)"
 }
 
 variable "build_instance_type" {

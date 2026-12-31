@@ -1,4 +1,4 @@
-bridgectl_version             = "v1.14.2"
+bridgectl_version             = "v1.14.3"
 ballast_version               = "v6.0.0"
 ballast_sha256                = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version                 = "v2.2.4"
