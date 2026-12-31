@@ -194,7 +194,8 @@ bash scripts/promote-ami.sh --profile marka --account-id ACCOUNT_ID \
 ```
 
 The gate checks account ownership, a private available AMI, version and shared
-tags, regional AMI public-sharing access, and two distinct passing, cleaned-up
+tags (including the helper SHA-256 matching its recipient-visible shared tag),
+regional AMI public-sharing access, and two distinct passing, cleaned-up
 E2E runs for that image. If regional AMI Block Public Access is enabled, review
 the account setting separately with the account owner; the promotion command
 does not change it. It adds
