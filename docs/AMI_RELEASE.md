@@ -104,8 +104,19 @@ daily probe challenges both configured provider launchers. Use the dev profile
 and the SSH key from the selected desktopctl config:
 
 ```bash
+(
+set -euo pipefail
 local_name="ami-local-$(date -u +%Y%m%d%H%M%S)"
 local_result=$(mktemp /tmp/desktopctl-ami-local-XXXXXX.json)
+ssh_key=$(python3 - "$candidate_config" <<'PY'
+from pathlib import Path
+import sys
+import yaml
+config = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(Path(config["desktop"]["ssh_key_path"]).expanduser())
+PY
+)
+printf 'Local smoke desktop name: %s\n' "$local_name"
 bin/desktopctl --config "$candidate_config" --profile marka create \
   --env dev --name "$local_name" --workspace-mode local \
   --repo github.com/orchael/desktopctl --instance-type m7i.large \
@@ -113,13 +124,20 @@ bin/desktopctl --config "$candidate_config" --profile marka create \
 local_id=$(jq -r .desktop_id "$local_result")
 instance_id=$(bin/desktopctl --config "$candidate_config" --profile marka \
   status "$local_id" --json | jq -r .instance_id)
-ssh -i ~/.ssh/id_ed25519 -o HostKeyAlias="$instance_id" -o BatchMode=yes \
-  "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
-  < tests/e2e/remote_managed_local.py
-ssh -i ~/.ssh/id_ed25519 -o HostKeyAlias="$instance_id" -o BatchMode=yes \
-  "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
-  < tests/e2e/remote_daily.py
-bin/desktopctl --config "$candidate_config" --profile marka terminate "$local_id"
+if ssh -i "$ssh_key" -o HostKeyAlias="$instance_id" \
+     -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+     "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+     < tests/e2e/remote_managed_local.py && \
+   ssh -i "$ssh_key" -o HostKeyAlias="$instance_id" \
+     -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+     "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+     < tests/e2e/remote_daily.py; then
+  bin/desktopctl --config "$candidate_config" --profile marka terminate "$local_id"
+else
+  printf 'Local smoke failed; retain desktop %s for diagnosis.\n' "$local_id" >&2
+  exit 1
+fi
+)
 ```
 
 Retain a failed desktop for diagnosis, then terminate that exact ID. Record
