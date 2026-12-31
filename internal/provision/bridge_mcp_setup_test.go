@@ -157,7 +157,7 @@ func TestBridgeMCPSetupPreservesInlineMap(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	original := "model = \"gpt-5\"\nmcp_servers = { pilot = { command = \"pilot\" } }\n"
+	original := "model = \"gpt-5\"\nmcp_servers = { pilot = { command = \"#pilot}\" } } # example: {}\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestBridgeMCPSetupPreservesInlineMap(t *testing.T) {
 		t.Fatalf("inline-map setup: %v: %s", err, out)
 	}
 	current, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(current), `pilot = { command = "pilot" }`) || !strings.Contains(string(current), `orchael-bridge = { url = "https://bridge.orchael.com/mcp" }`) || !strings.Contains(string(current), `model = "gpt-5"`) {
+	if err != nil || !strings.Contains(string(current), `pilot = { command = "#pilot}" }`) || !strings.Contains(string(current), `orchael-bridge = { url = "https://bridge.orchael.com/mcp" }`) || !strings.Contains(string(current), `model = "gpt-5"`) || !strings.Contains(string(current), `# example: {}`) {
 		t.Fatalf("inline-map setup lost config: %v: %s", err, current)
 	}
 }

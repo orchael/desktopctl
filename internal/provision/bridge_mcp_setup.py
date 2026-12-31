@@ -27,24 +27,22 @@ def add_to_inline_servers(config: str, original: dict, url: str) -> str:
     for index, line in enumerate(lines):
         if not assignment.match(line):
             continue
-        closing = line.rfind("}")
-        if closing < 0:
-            continue
         opening = line.find("{")
-        separator = ", " if line[opening + 1:closing].strip() else ""
-        replacement = line[:closing] + f'{separator}{NAME} = {{ url = "{url}" }}' + line[closing:]
-        candidate = "".join(lines[:index] + [replacement] + lines[index + 1:])
-        try:
-            parsed = tomllib.loads(candidate)
-        except tomllib.TOMLDecodeError:
-            continue
-        servers = dict(parsed.get("mcp_servers", {}))
-        if servers.pop(NAME, None) != {"url": url}:
-            continue
-        parsed = dict(parsed)
-        parsed["mcp_servers"] = servers
-        if parsed == original:
-            return candidate
+        for closing in reversed([position for position, char in enumerate(line) if char == "}" and position > opening]):
+            separator = ", " if line[opening + 1:closing].strip() else ""
+            replacement = line[:closing] + f'{separator}{NAME} = {{ url = "{url}" }}' + line[closing:]
+            candidate = "".join(lines[:index] + [replacement] + lines[index + 1:])
+            try:
+                parsed = tomllib.loads(candidate)
+            except tomllib.TOMLDecodeError:
+                continue
+            servers = dict(parsed.get("mcp_servers", {}))
+            if servers.pop(NAME, None) != {"url": url}:
+                continue
+            parsed = dict(parsed)
+            parsed["mcp_servers"] = servers
+            if parsed == original:
+                return candidate
     raise ValueError("cannot safely add Bridge MCP to inline mcp_servers")
 
 
