@@ -343,7 +343,17 @@ The script checks twelve items and prints `[OK]`, `[FAIL]`, or `[WARN]` for each
 
 The script exits `0` if all checks pass and `1` if any `[FAIL]` item is found. `[WARN]` items are informational and do not cause a non-zero exit.
 
-Bridgectl sessions run the Codex copy under `/opt/bridgectl/node_modules`. The AMI and fallback cloud-init disable Codex's startup update prompt in bridgectl's separate `codex-home/config.toml`, preserving other valid TOML keys. Upgrade Codex by rebuilding the pinned bridgectl provider runtime. If doctor reports the update prompt setting as missing, run `sudo -u ubuntu python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml` on an AMI desktop, or use the same updater at `/opt/desktopctl/codex_home_config.py` on a fallback desktop.
+Ordinary bridgectl sessions run the Codex copy under `/opt/bridgectl/node_modules`.
+The AMI and fallback cloud-init disable Codex's startup update prompt in
+bridgectl's separate `codex-home/config.toml`, preserving other valid TOML
+keys. Rebuilding the pinned provider runtime upgrades this ordinary Codex copy.
+On desktops with verified Codex command review, `providers.codex.binary` in
+`~/.config/bridgectl/config.yaml` instead points to a separately pinned native
+Codex executable under `/opt/desktopctl-verified`. Reinstalling the provider
+runtime does not upgrade that executable. Check the configured binary after a
+bridgectl upgrade; update its executable and digest together with a compatible
+Bridge verifier, or replace the desktop with a validated AMI and CLI combination.
+If doctor reports the update prompt setting as missing, run `sudo -u ubuntu python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml` on an AMI desktop, or use the same updater at `/opt/desktopctl/codex_home_config.py` on a fallback desktop.
 
 ```
 desktopctl bridge doctor
