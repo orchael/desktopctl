@@ -1,6 +1,7 @@
-"""Prepare one-time review on a managed desktop. No provider login or grant."""
+"""Prepare explicit managed desktop provider settings before the first clone."""
 
 import argparse
+import grp
 import hashlib
 import os
 import platform
@@ -13,6 +14,10 @@ import sys
 import tempfile
 
 import yaml
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 
 # Same uncompressed rust-v0.174.0 release digest as bridgectl's peer verifier.
@@ -86,16 +91,46 @@ def check_claude():
         raise ValueError("unsupported Claude hooks")
 
 
-def managed_provider(config, name):
+def check_workspace(workspace, home):
+    info = workspace.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_gid != os.getegid() or info.st_mode & 0o002
+            or any(workspace.iterdir()) or (workspace.parent / ".git").exists()):
+        raise ValueError("expected an empty managed workspace")
+    # Only the operator's own group and the AMI's desktop group can share writes.
+    desktop = str(grp.getgrnam("desktop").gr_gid)
+    acl = subprocess.check_output(["/usr/bin/getfacl", "-cpn", "--", str(workspace)], text=True)
+    for entry in acl.splitlines():
+        line = entry.split("#", 1)[0].strip().removeprefix("default:")
+        if not line:
+            continue
+        kind, who, permissions = line.split(":")
+        if "w" in permissions and (kind, who) not in {
+            ("user", ""), ("group", ""), ("group", desktop), ("mask", "")
+        }:
+            raise ValueError("unexpected workspace writer")
+    # A CLI override must never silently replace a restrictive user policy.
+    settings = home / "config.toml"
+    if settings.is_symlink() or home.is_symlink():
+        raise ValueError("unsafe Codex home")
+    if settings.exists():
+        parsed = tomllib.loads(settings.read_text(encoding="utf-8"))
+        if {"sandbox_mode", "sandbox_workspace_write", "approval_policy", "approvals_reviewer",
+                "permissions", "default_permissions", "profile", "profiles"} & parsed.keys():
+            raise ValueError("custom Codex policy")
+
+
+def managed_provider(config, name, edits=False):
     provider = config["providers"][name]
+    preset = provider.get("permission_preset", "inherit")
     if (provider.get("transport") or provider.get("stream_json") or provider.get("fallbacks")
             or provider.get("agent", name) != name
-            or provider.get("permission_preset", "inherit") != "inherit"):
+            or not (preset == "inherit" or (edits and preset == "edit" and provider.get("agent") == "codex"))):
         raise ValueError("custom provider policy")
     return provider
 
 
-def configure(path, codex, claude):
+def configure(path, codex, claude, edits=False):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
             or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
@@ -108,17 +143,24 @@ def configure(path, codex, claude):
         if provider["binary"] != CLAUDE or provider.get("args"):
             raise ValueError("custom Claude launcher")
         check_claude()
-    if not codex:
+    if not (codex or edits):
         return
-    provider = managed_provider(config, "codex")
-    check_codex()
-    if provider["binary"] == str(CODEX) and not provider.get("args"):
-        return
-    if provider["binary"] != "/usr/bin/node" or provider.get("args") != [NODE_SCRIPT]:
+    provider = managed_provider(config, "codex", edits)
+    stock = provider["binary"] == "/usr/bin/node" and provider.get("args") == [NODE_SCRIPT]
+    if not stock and not (codex and provider["binary"] == str(CODEX) and not provider.get("args")):
         raise ValueError("custom Codex launcher")
-    # Replace only the stock Node launcher. Keep other providers, paths, auth,
-    # sandbox, permission policy and required environment untouched.
-    config["providers"]["codex"] = dict(provider, binary=str(CODEX), args=[])
+    updated = dict(provider)
+    if edits:
+        if config.get("allowed_paths") != ["/workspace"]:
+            raise ValueError("Codex edits require only the managed workspace")
+        check_workspace(Path("/workspace"), path.parent / "codex-home")
+        updated.update(agent="codex", permission_preset="edit")
+    if codex:
+        check_codex()
+        updated.update(binary=str(CODEX), args=[])
+    if provider == updated:
+        return
+    config["providers"]["codex"] = updated
     with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
         temporary = Path(scratch) / "config.yaml"
         temporary.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
@@ -131,11 +173,13 @@ def main():
     parser.add_argument("--install-codex", action="store_true")
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--claude", action="store_true")
+    parser.add_argument("--workspace-edits", action="store_true")
     args = parser.parse_args()
-    if args.install_codex and os.geteuid() == 0 and not (args.codex or args.claude):
+    selected = args.codex or args.claude or args.workspace_edits
+    if args.install_codex and os.geteuid() == 0 and not selected:
         install_codex()
-    elif not args.install_codex and os.geteuid() != 0 and (args.codex or args.claude):
-        configure(CONFIG, args.codex, args.claude)
+    elif not args.install_codex and os.geteuid() != 0 and selected:
+        configure(CONFIG, args.codex, args.claude, args.workspace_edits)
     else:
         parser.error("invalid provisioning mode or account")
 
@@ -145,4 +189,4 @@ if __name__ == "__main__":
         main()
     except Exception:
         # YAML exception strings can include private config values.
-        sys.exit("Remote approval provisioning failed. Check the managed image, provider pins and config.")
+        sys.exit("Provider provisioning failed. Check the managed image, workspace, provider pins and config.")

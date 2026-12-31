@@ -331,6 +331,30 @@ checks. This writes one Claude project entry. It leaves workspace permissions,
 Bridge project approvals, and tool permissions unchanged. Configure Bridge
 machine enrollment separately as described above.
 
+### Optional Codex workspace edits
+
+Only use `--codex-workspace-edits` on a fresh, single-tenant standard desktop
+where you trust every workspace writer, including members of the `desktop`
+group. Use this CLI build and an AMI rebuilt from this checkout with the
+provider helper and bridgectl 1.14.2 or newer. This option defaults off.
+
+```bash
+desktopctl create --ami "$AMI_ID" --github-owner myorg --codex-workspace-edits
+```
+
+Before cloning repositories, bootstrap requires an empty local `/workspace`
+on the root filesystem. It rejects retained or externally mounted workspaces,
+unexpected ACL writers, custom launchers, fallbacks and conflicting Codex
+policies, including the `review` preset. Only choose repositories you trust.
+The option leaves folder trust, Bridge project approvals and ACLs unchanged.
+Execution hosts and restored desktops do not inherit it.
+
+The ordinary `codex` provider keeps its packaged launcher and gets
+`agent: codex` and `permission_preset: edit`. Bridgectl applies
+`workspace-write` and `on-request` for routine edits, builds and tests.
+Network access, writes outside the sandbox and other escalations may still
+require a decision. This option grants no remote decision authority.
+
 ### Optional remote command review
 
 These operator flags require an updated CLI and a standard managed AMI built
@@ -344,6 +368,11 @@ desktopctl create --ami "$AMI_ID" --github-owner myorg \
   --verified-codex-approvals --claude-exact-approvals
 ```
 
+For AMIs without a visible `BridgeVersion` tag, supply the actual installed
+version, for example `--bridge-package-version 1.14.3`. This argument does
+not upgrade the image. Add `--codex-workspace-edits` for routine work on a
+dedicated desktop. The separate review flags still require 1.14.3 or newer.
+
 Pass either flag separately to limit review to that provider. Both default
 off. Only CLI creation accepts these flags. The console, restored desktops
 and isolated execution hosts do not inherit them. EFS storage does not grant
@@ -354,7 +383,7 @@ folder trust. Add `--trust-claude-workspace` only under the conditions above.
   over HTTPS and verifies the uncompressed executable against bridgectl's
   SHA-256 pin. It replaces only the stock Codex launcher in the Ubuntu user's
   Bridge config. The normal 0.175.0 package stays installed. Custom launchers,
-  permission presets other than inherit, and provider fallbacks fail closed.
+  conflicting permission presets and provider fallbacks fail closed.
 - Claude requires the interactive hook provider and Claude Code 2.1.295 or
   newer. An existing `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` still disables remote
   review. The SDK does not offer exact Bash approval.

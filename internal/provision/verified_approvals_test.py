@@ -33,6 +33,66 @@ class ProvisioningTest(unittest.TestCase):
         self.path.chmod(0o600)
         return self.path.read_bytes()
 
+    @patch.object(policy, "check_workspace")
+    @patch.object(policy, "check_codex")
+    def test_workspace_edits_keep_stock_binary_unless_verified(self, pin, workspace):
+        for verified in [False, True]:
+            with self.subTest(verified=verified):
+                self.write_config()
+                policy.configure(self.path, verified, False, edits=True)
+                expected = dict(self.config["providers"]["codex"], agent="codex", permission_preset="edit")
+                if verified:
+                    expected.update(binary=str(policy.CODEX), args=[])
+                settings = yaml.safe_load(self.path.read_text())
+                self.assertEqual(settings["providers"]["codex"], expected)
+                self.assertEqual(settings["providers"]["claude"], self.config["providers"]["claude"])
+                self.assertEqual(pin.called, verified)
+                workspace.assert_called_with(Path("/workspace"), self.path.parent / "codex-home")
+
+    @patch.object(policy, "check_workspace")
+    def test_workspace_edits_reject_custom_policy_and_additional_roots(self, check):
+        stock = self.config["providers"]["codex"]
+        for changes in [{"permission_preset": "review", "agent": "codex"},
+                        {"fallbacks": ["other"]}, {"args": [policy.NODE_SCRIPT, "--sandbox", "read-only"]},
+                        {"transport": "stdio"}, {"agent": "claude"}]:
+            self.config["providers"]["codex"] = {**stock, **changes}
+            before = self.write_config()
+            with self.assertRaises(ValueError):
+                policy.configure(self.path, False, False, edits=True)
+            self.assertEqual(before, self.path.read_bytes())
+        self.config["providers"]["codex"] = stock
+        self.config["allowed_paths"].append("/other")
+        with self.assertRaises(ValueError):
+            self.write_config()
+            policy.configure(self.path, False, False, edits=True)
+        check.assert_not_called()
+
+    @patch.object(policy.grp, "getgrnam")
+    @patch.object(policy.subprocess, "check_output")
+    def test_workspace_must_be_empty_and_limited_to_desktop_writers(self, acl, group):
+        group.return_value.gr_gid = 123
+        acl.return_value = "user::rwx\ngroup::rwx\ngroup:123:rwx\ndefault:group:123:rwx\nother::r-x\n"
+        root = self.path.parent / "workspace"
+        root.mkdir(mode=0o700)
+        home = self.path.parent / "codex-home"
+        home.mkdir()
+        policy.check_workspace(root, home)
+        settings = home / "config.toml"
+        for setting in ['sandbox_mode = "read-only"', 'approval_policy = "untrusted"',
+                        '[sandbox_workspace_write]\nnetwork_access = true']:
+            settings.write_text(setting)
+            with self.assertRaises(ValueError):
+                policy.check_workspace(root, home)
+        settings.unlink()
+        stale = root / ".git"
+        stale.mkdir()
+        with self.assertRaises(ValueError):
+            policy.check_workspace(root, home)
+        stale.rmdir()
+        acl.return_value += "default:group:456:rwx\n"
+        with self.assertRaises(ValueError):
+            policy.check_workspace(root, home)
+
     @patch.object(policy, "check_codex")
     def test_codex_only_preserves_other_settings_and_is_idempotent(self, check):
         policy.configure(self.path, True, False)

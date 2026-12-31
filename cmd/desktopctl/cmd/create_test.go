@@ -209,11 +209,25 @@ func TestResolveBridgeEnrollmentSecret(t *testing.T) {
 }
 
 func TestCreateReadinessReasonClaudeTrust(t *testing.T) {
-	if got := createReadinessReason("", false, "", true, false); got != "claude-workspace" {
+	if got := createReadinessReason("", false, "", true, false, false); got != "claude-workspace" {
 		t.Fatalf("expected to wait for trust provisioning, got %q", got)
 	}
-	if got := createReadinessReason("", false, "", true, true); got != "" {
+	if got := createReadinessReason("", false, "", true, false, true); got != "" {
 		t.Fatalf("expected deferred readiness, got %q", got)
+	}
+}
+
+func TestCreateReadinessReasonProviderSetup(t *testing.T) {
+	for _, cfg := range []provision.BootstrapConfig{
+		{CodexWorkspaceEdits: true}, {VerifiedCodexApprovals: true}, {ClaudeExactApprovals: true},
+		{CodexWorkspaceEdits: true, VerifiedCodexApprovals: true, ClaudeExactApprovals: true},
+	} {
+		if got := createReadinessReason("", false, "", false, cfg.ManagedProviderSetup(), false); got != "managed-providers" {
+			t.Fatalf("expected to wait for provider setup, got %q", got)
+		}
+		if got := createReadinessReason("", false, "", false, cfg.ManagedProviderSetup(), true); got != "" {
+			t.Fatalf("expected deferred readiness, got %q", got)
+		}
 	}
 }
 
@@ -229,7 +243,7 @@ func TestCreateReadinessReasonBridgeEnrollment(t *testing.T) {
 		{"unconfigured", "", "", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := createReadinessReason(tc.profile, tc.bootstrapPackages, tc.bridgeSecret, false, tc.deferReadiness); got != tc.want {
+			if got := createReadinessReason(tc.profile, tc.bootstrapPackages, tc.bridgeSecret, false, false, tc.deferReadiness); got != tc.want {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
 			}
 		})
@@ -464,8 +478,8 @@ func TestCreateCmd_npmGitHubScopeFlagsRegistered(t *testing.T) {
 	}
 }
 
-func TestCreateRemoteApprovalsRequireOperatorOptIn(t *testing.T) {
-	for _, name := range []string{"verified-codex-approvals", "claude-exact-approvals"} {
+func TestCreateProviderOptionsRequireOperatorOptIn(t *testing.T) {
+	for _, name := range []string{"verified-codex-approvals", "claude-exact-approvals", "codex-workspace-edits"} {
 		if flag := createCmd.Flags().Lookup(name); flag == nil || flag.DefValue != "false" {
 			t.Fatalf("%s must default off", name)
 		}

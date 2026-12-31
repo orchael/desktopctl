@@ -66,6 +66,7 @@ var (
 	createWorkspaceMode          string
 	createWorkspaceName          string
 	createTrustClaudeWorkspace   bool
+	createCodexWorkspaceEdits    bool
 	createVerifiedCodexApprovals bool
 	createClaudeExactApprovals   bool
 	createEnv                    string
@@ -125,6 +126,7 @@ func init() {
 	createCmd.Flags().StringVar(&createBridgeEnrollmentSecret, "bridge-enrollment-secret", "", "AWS Secrets Manager path for one-time bridgectl Bridge enrollment (overrides agent.bridge_enrollment_secret; empty disables)")
 	createCmd.Flags().BoolVar(&createPreview, "preview", false, "preview infrastructure changes without applying")
 	createCmd.Flags().StringVar(&createWorkspaceMode, "workspace-mode", workspaceModeLocal, "workspace storage mode (local|efs)")
+	createCmd.Flags().BoolVar(&createCodexWorkspaceEdits, "codex-workspace-edits", false, "use workspace-write and on-request for Codex on a fresh single-tenant local desktop (trust all workspace writers)")
 	createCmd.Flags().BoolVar(&createVerifiedCodexApprovals, "verified-codex-approvals", false, "enable remote one-time review of eligible commands from verified Codex 0.174.0 on a managed amd64 AMI")
 	createCmd.Flags().BoolVar(&createClaudeExactApprovals, "claude-exact-approvals", false, "enable exact one-time remote Bash review for interactive Claude on a managed AMI")
 	createCmd.Flags().BoolVar(&createTrustClaudeWorkspace, "trust-claude-workspace", false, "trust all writers to the empty local /workspace for Claude Code before cloning repositories (requires bridgectl 1.14.2+)")
@@ -162,6 +164,9 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
+	if createCodexWorkspaceEdits && (createBootstrapProfile != "standard" || createBootstrapPackages || strings.TrimSpace(createWorkspaceMode) != workspaceModeLocal) {
+		return errors.New("--codex-workspace-edits requires a standard managed AMI and a fresh local workspace")
+	}
 	if (createVerifiedCodexApprovals || createClaudeExactApprovals) && (createBootstrapProfile != "standard" || createBootstrapPackages) {
 		return errors.New("remote approvals require a standard pre-baked managed AMI")
 	}
@@ -811,6 +816,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		Repos:                      req.Repos,
 		WorkspacePath:              "/workspace",
 		TrustClaudeWorkspace:       createTrustClaudeWorkspace,
+		CodexWorkspaceEdits:        createCodexWorkspaceEdits,
 		VerifiedCodexApprovals:     createVerifiedCodexApprovals,
 		ClaudeExactApprovals:       createClaudeExactApprovals,
 		BridgePort:                 cfg.Agent.BridgePort,
@@ -1112,10 +1118,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	var profileRunner profileBootstrapRunner
-	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createTrustClaudeWorkspace, createDeferReadiness)
-	if readinessReason == "" && !createDeferReadiness && bootCfg.RemoteApprovals() {
-		readinessReason = "remote-approvals"
-	}
+	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createTrustClaudeWorkspace, bootCfg.ManagedProviderSetup(), createDeferReadiness)
 	if readinessReason != "" {
 		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
 		if err != nil {
@@ -1279,7 +1282,7 @@ func resolveBridgeEnrollmentSecret(configured, override string, changed bool) st
 	return configured
 }
 
-func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, trustClaudeWorkspace, deferReadiness bool) string {
+func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, trustClaudeWorkspace, providerSetup, deferReadiness bool) string {
 	if deferReadiness {
 		return ""
 	}
@@ -1294,6 +1297,9 @@ func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollm
 	}
 	if trustClaudeWorkspace {
 		return "claude-workspace"
+	}
+	if providerSetup {
+		return "managed-providers"
 	}
 	return ""
 }

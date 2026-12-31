@@ -792,6 +792,59 @@ func TestBridgectlReleasePin(t *testing.T) {
 	}
 }
 
+func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
+	cfg := BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.2"}
+	out, err := RenderCloudInit(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper" --workspace-edits || exit 1`)
+	guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
+	clone := strings.Index(out, "# --- clone repositories ---")
+	if guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user start bridgectl") {
+		t.Fatal("workspace checks must run on a local empty desktop before clone and startup")
+	}
+	for _, disabled := range []string{"--install-codex", "APPROVALS=1", "trust-claude-workspace"} {
+		if strings.Contains(out, disabled) {
+			t.Fatalf("unexpected provisioning with edit alone: %s", disabled)
+		}
+	}
+	saved, err := json.Marshal(cfg)
+	if err != nil || strings.Contains(string(saved), "CodexWorkspaceEdits") {
+		t.Fatal("restores must not inherit Codex edit authority")
+	}
+	cfg.VerifiedCodexApprovals = true
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("workspace edits must not bypass the remote review version check")
+	}
+	cfg.BridgePackageVersion = "1.14.3"
+	out, err = RenderCloudInit(&cfg)
+	if err != nil || !strings.Contains(out, `"$helper" --codex --workspace-edits || exit 1`) {
+		t.Fatalf("combined review and edits did not reach helper: %v", err)
+	}
+}
+
+func TestCodexWorkspaceEditsRejectUnsafeHosts(t *testing.T) {
+	for _, cfg := range []BootstrapConfig{
+		{WorkspacePath: "/tmp"}, {WorkspaceMode: "efs"}, {WorkspaceName: "retained"},
+		{EFSFileSystemID: "fs-123"}, {EFSAccessPointID: "fsap-123"}, {BridgePackageVersion: "1.14.1"},
+	} {
+		cfg.CodexWorkspaceEdits = true
+		cfg.PackagesPreInstalled = true
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Fatalf("accepted unsafe Codex edits: %+v", cfg)
+		}
+	}
+	cfg := BootstrapConfig{CodexWorkspaceEdits: true, BridgePackageVersion: "1.14.3", NoDNS: true, BridgeEnrollmentSecretPath: "/bridge"}
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("accepted base image")
+	}
+	cfg.PackagesPreInstalled = true
+	if _, err := RenderExecutionCreateCloudInit(&cfg); err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("expected execution bootstrap rejection: %v", err)
+	}
+}
+
 func TestRemoteApprovalProvisioning(t *testing.T) {
 	const codex = "BRIDGECTL_VERIFIED_CODEX_APPROVALS"
 	const claude = "BRIDGECTL_CLAUDE_EXACT_APPROVALS"

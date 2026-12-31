@@ -122,7 +122,7 @@ ExecStart=/usr/local/bin/desktopctl execution-bridge-work %i
 // enrollment service. The standard bootstrap receives no repository or
 // provider credential input. The isolated Bridge work unit stays disabled.
 func RenderExecutionCreateCloudInit(cfg *BootstrapConfig) (string, error) {
-	if cfg == nil || cfg.TrustClaudeWorkspace || cfg.RemoteApprovals() || cfg.BridgeEnrollmentSecretPath == "" || len(cfg.Repos) != 0 ||
+	if cfg == nil || cfg.TrustClaudeWorkspace || cfg.ManagedProviderSetup() || cfg.BridgeEnrollmentSecretPath == "" || len(cfg.Repos) != 0 ||
 		cfg.GitHubSecretPath != "" || cfg.AgentSecretPath != "" || len(cfg.DesktopSecretPaths) != 0 ||
 		cfg.DesktopProfile != "" || cfg.ProfileSecretPath != "" || len(cfg.NPMGitHubScopes) != 0 ||
 		cfg.SSHPublicKey != "" || cfg.PublicNoVNC || !cfg.NoDNS || !cfg.PackagesPreInstalled ||

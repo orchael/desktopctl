@@ -50,6 +50,7 @@ type BootstrapConfig struct {
 	WorkspaceMode              string
 	WorkspaceName              string
 	TrustClaudeWorkspace       bool `json:",omitempty"`
+	CodexWorkspaceEdits        bool `json:"-"`
 	VerifiedCodexApprovals     bool `json:"-"`
 	ClaudeExactApprovals       bool `json:"-"`
 	EFSFileSystemID            string
@@ -94,6 +95,11 @@ type BootstrapConfig struct {
 // hosts do not inherit remote decision authority from serialized settings.
 func (cfg *BootstrapConfig) RemoteApprovals() bool {
 	return cfg.VerifiedCodexApprovals || cfg.ClaudeExactApprovals
+}
+
+// ManagedProviderSetup runs before repository clones and daemon startup.
+func (cfg *BootstrapConfig) ManagedProviderSetup() bool {
+	return cfg.CodexWorkspaceEdits || cfg.RemoteApprovals()
 }
 
 type StepCAClient struct {
@@ -297,10 +303,10 @@ runcmd:
     )
 {{- else}}
   - mkdir -p {{ .WorkspacePath }}
-{{- if .TrustClaudeWorkspace}}
+{{- if or .TrustClaudeWorkspace .CodexWorkspaceEdits}}
   - |
     if [ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]; then
-      echo "ERROR: Claude trust requires a local /workspace on the root filesystem" >&2
+      echo "ERROR: provider setup requires a local /workspace on the root filesystem" >&2
       exit 1
     fi
 {{- end}}
@@ -1187,18 +1193,18 @@ runcmd:
     sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1
 {{- end}}
 
-{{- if .RemoteApprovals}}
-  # --- opt-in one-time review, separate from onboarding and enrollment ---
+{{- if .ManagedProviderSetup}}
+  # --- opt-in provider settings, separate from onboarding and enrollment ---
   - |
     if [ "$(dpkg-query -W -f='${Version}' bridgectl)" != "{{ .BridgePackageVersion }}" ]; then
-      echo "ERROR: unexpected bridgectl package for remote approvals" >&2
+      echo "ERROR: unexpected bridgectl package for provider setup" >&2
       exit 1
     fi
     helper=/usr/local/bin/desktopctl-verified-approvals
 {{- if .VerifiedCodexApprovals}}
     /usr/bin/python3 -I "$helper" --install-codex || exit 1
 {{- end}}
-    sudo -H -u ubuntu /usr/bin/python3 -I "$helper"{{ if .VerifiedCodexApprovals }} --codex{{ end }}{{ if .ClaudeExactApprovals }} --claude{{ end }} || exit 1
+    sudo -H -u ubuntu /usr/bin/python3 -I "$helper"{{ if .VerifiedCodexApprovals }} --codex{{ end }}{{ if .ClaudeExactApprovals }} --claude{{ end }}{{ if .CodexWorkspaceEdits }} --workspace-edits{{ end }} || exit 1
 {{- end}}
 
   # --- clone repositories ---
@@ -1336,7 +1342,7 @@ runcmd:
     systemctl start user@${UBUNTU_UID}.service 2>/dev/null || true
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user disable --now bridge.service 2>/dev/null || true
     ln -sfn /dev/null /home/ubuntu/.config/systemd/user/bridge.service
-{{- if .RemoteApprovals}}
+{{- if .ManagedProviderSetup}}
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl
@@ -1347,7 +1353,7 @@ runcmd:
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl || echo "WARNING: bridgectl user service failed to start; it will start at next login"
 {{- end}}
     )
-{{- if .RemoteApprovals}}
+{{- if .ManagedProviderSetup}}
     [ "$?" -eq 0 ] || exit 1
 {{- end}}
   - desktopctl-ts "services_started"
@@ -1675,13 +1681,16 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	if cfg.RemoteApprovals() && (!cfg.PackagesPreInstalled || !supportsBridgePatch(bridgePackageVersion, 3)) {
 		return "", errors.New("remote approvals require a managed AMI with stable bridgectl 1.14.3 or newer")
 	}
-	if cfg.TrustClaudeWorkspace {
+	if cfg.CodexWorkspaceEdits && !cfg.PackagesPreInstalled {
+		return "", errors.New("Codex workspace edits require a managed AMI")
+	}
+	if cfg.TrustClaudeWorkspace || cfg.CodexWorkspaceEdits {
 		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
 			cfg.EFSFileSystemID != "" || cfg.EFSAccessPointID != "" {
-			return "", errors.New("provisioning Claude trust requires a fresh local /workspace")
+			return "", errors.New("provider setup requires a fresh local /workspace")
 		}
 		if !supportsBridgePatch(bridgePackageVersion, 2) {
-			return "", errors.New("provisioning Claude trust requires a stable bridgectl release 1.14.2 or newer")
+			return "", errors.New("provider setup requires a stable bridgectl release 1.14.2 or newer")
 		}
 	}
 	data := templateData{
