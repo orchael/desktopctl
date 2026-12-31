@@ -590,7 +590,7 @@ The operator workflow must support updating the owner-scoped agent credential se
 - AUTH-4b: Successful reload must preserve the existing safe mode of `.bashrc` when adding the shell-source hook; credential snapshots remain private. In-memory desktop records must isolate all slice fields from caller mutations on create, read/list, update, and secret-operation snapshots.
 - AUTH-4c: A present empty or whitespace-only `CODEX_AUTH` string in the merged replacement snapshot must fail preflight without changing credential files, caches, shell configuration, or services, even if an API key is also supplied. An absent `CODEX_AUTH` remains valid for API-key-only rotation; operators must remove the seed key rather than blank it to disable that source.
 - AUTH-4d: Coordinated secret operations must return an allowlisted, non-secret failure category for known preflight and runtime failures. Raw child stdout, stderr, commands, paths supplied through secrets, and credential values must remain suppressed.
-- AUTH-5: Pin the managed desktop `bridgectl` package to release `v1.13.2` in both the default Packer variables and CLI cloud-init expectation. Tests must keep these pins synchronized. Verify the release package digest before rollout. Pre-baked AMIs must be rebuilt with the matching package so new desktops can enroll in the Bridge production control plane; this change does not upgrade existing desktops, replace their standalone bridgectl configuration, or remove the E2E runner's explicit branch-binary override.
+- AUTH-5: Pin the managed desktop `bridgectl` package to release `v1.14.3` in both the default Packer variables and CLI cloud-init expectation. Tests must keep these pins synchronized. Verify the release package digest before rollout. Pre-baked AMIs must be rebuilt with the matching package so new desktops can enroll in the Bridge production control plane; this change does not upgrade existing desktops, replace their standalone bridgectl configuration, or remove the E2E runner's explicit branch-binary override.
 - AUTH-5a: Managed desktops run only the `bridgectl.service` user unit, which supplies desktop configuration and credentials. Image builds and cloud-init must mask the package's `bridge.service` user unit so it cannot start a second server after a package install or upgrade. Operators upgrading an existing desktop must restart `bridgectl.service` to load the new executable; installation alone does not restart it.
 - AUTH-5b: When `agent.bridge_enrollment_secret` is configured, desktop creation must fetch that separate AWS Secrets Manager JSON secret and run `bridgectl login --non-interactive` as `ubuntu` after `bridgectl.service` starts. The conventional opt-in secret name is `/desktopctl/<environment>/<aws-region>/<github-owner>/bridgectl`; desktopctl does not create it automatically. `create --bridge-enrollment-secret` overrides the configured path for one desktop; an explicit empty value disables enrollment. The fleet restore metadata must retain the secret's canonical ARN so later desktop secret additions can reject aliases even after the enrollment secret is retired. The machine credential must be passed only to the login process, never copied to provider or desktop-wide environment files, shell startup, or the long-running service. An enrollment failure must emit a warning and allow desktop bootstrap and readiness to continue while preserving the local service for diagnosis. Existing unconfigured desktops remain standalone.
 - AUTH-5c: Unpark must allow `--bridge-enrollment-secret` to replace a saved Bridge secret path after an enrollment key expires or is consumed. The override must be validated and saved under the restore operation before provisioning, so it remains the effective path even if bootstrap or readiness later fails. An explicit empty value disables enrollment. The saved override becomes the default for later unpark operations.
@@ -675,6 +675,17 @@ Desktop profiles may own user-level Codex and Claude configuration. They must no
 rewrite project-owned configuration in workspace repositories. Existing
 desktops require a separate profile application; editing operator config does
 not change an already-created desktop.
+
+Standard CLI-created desktops use managed provider defaults based on the
+selected bridgectl package. A fresh local workspace with version 1.14.2 or
+newer receives Claude Code folder trust before repository cloning; on a managed
+AMI it also receives Codex workspace edits. Managed images with version
+1.14.3 or newer enable verified Codex and exact Claude command review. These
+review capabilities require an explicit decision for each eligible command;
+desktop creation approves no command. Retained EFS workspaces, older images,
+and execution hosts do not gain local workspace trust or edit permissions by
+default. Local workspaces cannot currently be parked, and restores do not
+inherit Codex edits or remote review.
 
 ---
 

@@ -83,6 +83,8 @@ jq -e --arg id "$ami_id" --arg account "$account_id" --arg version "$version" '
   $tags.ManagedBy == "desktopctl-packer" and
   $tags.DesktopctlVersion == $version and $tags.DesktopWebVersion == $version and
   $tags.BridgeVersion != null and $tags["ec2:SharedTag/BridgeVersion"] == $tags.BridgeVersion and
+  ($tags.ManagedProviderHelperSHA256 | type == "string" and test("^[a-f0-9]{64}$")) and
+  $tags["ec2:SharedTag/ManagedProviderHelperSHA256"] == $tags.ManagedProviderHelperSHA256 and
   $tags["ec2:SharedTag/HibernationVerified"] == "false"
 ' <<< "$image" >/dev/null || { echo 'AMI is not the expected private, available, versioned image' >&2; exit 1; }
 

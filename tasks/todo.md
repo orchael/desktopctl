@@ -40,3 +40,26 @@ Revert the setup verification commit; existing AWS secrets and GitHub keys are n
 
 ## Outcome
 The reused-key path now checks GitHub account keys before setup succeeds. The key registration API call has a bounded timeout.
+
+# Task: Default managed desktop provider settings
+
+## Context
+Consolidate the Claude workspace and verified provider review branches into one PR. Remove their create flags and choose compatible defaults from the selected workspace and bridgectl version.
+
+## Scope
+Standard desktop creation, CLI flags, bootstrap selection, and operator documentation. Keep the safety checks in the existing provisioning helper.
+
+## Acceptance Criteria
+- [x] The four provider create flags are absent.
+- [x] Fresh local 1.14.2 managed desktops get Claude trust and Codex edits.
+- [x] Verified Codex and exact Claude review default on only with managed 1.14.3 or newer images.
+- [x] EFS, older images, and execution hosts retain their current workspace policy.
+
+## Test Strategy
+The default matrix and removed flags have focused Go tests. `go test ./...` passes locally. The PR runs CI; new desktop validation requires an image built from this branch.
+
+## Rollback Strategy
+Revert the consolidated PR before release, or select an earlier known-good AMI for new desktops. Existing desktops are not changed by the CLI branch alone.
+
+## Outcome
+The compatibility matrix now defaults remote review on managed 1.14.3 images. The version pin is updated and the latest main changes are merged. Live desktop validation is scheduled after the consolidated PR and a private branch AMI are available.

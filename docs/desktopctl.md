@@ -290,7 +290,7 @@ When a new `bridgectl` package is published:
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y bridgectl=1.13.2
+sudo apt-get install -y bridgectl=1.14.3
 sudo env INSTALL_DIR=/opt/bridgectl /usr/lib/bridgectl/install-provider-runtime
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user daemon-reload
 sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu) systemctl --user restart bridgectl
@@ -326,7 +326,8 @@ New AMIs also include a pinned stable Visual Studio Code package from Microsoft'
 
 New AMIs include `tfenv` through Linuxbrew with Terraform 1.16.5 installed and selected as the `ubuntu` user's default. The version comes from `terraform_version` in `packer/variables.pkrvars.hcl`. Run `tfenv install <version>` and `tfenv use <version>` to change it.
 
-The script checks twelve items and prints `[OK]`, `[FAIL]`, or `[WARN]` for each:
+The script checks twelve baseline items and the verified Codex runtime when its
+helper is installed. It prints `[OK]`, `[FAIL]`, or `[WARN]` for each:
 
 | Check | What it verifies |
 |---|---|
@@ -342,16 +343,31 @@ The script checks twelve items and prints `[OK]`, `[FAIL]`, or `[WARN]` for each
 | `/workspace` policy | Bridge `allowed_paths` includes `/workspace` |
 | systemd user service | `bridgectl.service` is installed for the `ubuntu` user |
 | Bridge health | Bridge responds on `127.0.0.1:9445` |
+| Verified Codex runtime | When configured, the native Codex and Code Mode host have the pinned hashes and permissions; ordinary Node-backed providers report `[WARN] not configured` |
 
 The script exits `0` if all checks pass and `1` if any `[FAIL]` item is found. `[WARN]` items are informational and do not cause a non-zero exit.
 
-Bridgectl sessions run the Codex copy under `/opt/bridgectl/node_modules`. The AMI and fallback cloud-init disable Codex's startup update prompt in bridgectl's separate `codex-home/config.toml`, preserving other valid TOML keys. Upgrade Codex by rebuilding the pinned bridgectl provider runtime. If doctor reports the update prompt setting as missing, run `sudo -u ubuntu python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml` on an AMI desktop, or use the same updater at `/opt/desktopctl/codex_home_config.py` on a fallback desktop.
+Ordinary bridgectl sessions run the Codex copy under `/opt/bridgectl/node_modules`.
+The AMI and fallback cloud-init disable Codex's startup update prompt in
+bridgectl's separate `codex-home/config.toml`, preserving other valid TOML
+keys. Rebuilding the pinned provider runtime upgrades this ordinary Codex copy.
+On desktops with verified Codex command review, `providers.codex.binary` in
+`~/.config/bridgectl/config.yaml` instead points to a separately pinned native
+Codex executable under `/opt/desktopctl-verified`. Reinstalling the provider
+runtime does not upgrade that executable. The same directory must contain the
+checksum-pinned `codex-code-mode-host` executable; `codex --version` alone does
+not test Code Mode. `sudo /usr/local/bin/desktopctl-doctor` verifies both files
+and reports a failure if either is missing or modified. Check the configured
+binary after a bridgectl upgrade; update both executable pins together with a
+compatible Bridge verifier, or replace the desktop with a validated AMI and CLI
+combination.
+If doctor reports the update prompt setting as missing, run `sudo -u ubuntu python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml` on an AMI desktop, or use the same updater at `/opt/desktopctl/codex_home_config.py` on a fallback desktop.
 
 ```
 desktopctl bridge doctor
 =========================
 
-[OK]   Package version: bridgectl 1.13.2
+[OK]   Package version: bridgectl 1.14.3
 [OK]   Service state: active
 [OK]   Port 9445: bound to 127.0.0.1
 [OK]   Node.js: v24.2.0

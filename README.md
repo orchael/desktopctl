@@ -306,6 +306,67 @@ Desktopctl records the enrollment secret's ARN with the desktop so later
 `secrets add` calls can reject name and ARN aliases even after the enrollment
 secret is retired.
 
+### Managed provider defaults
+
+Standard CLI-created desktops enable provider features according to the
+selected AMI's bridgectl package version. No separate create flags are needed.
+These defaults do not change existing desktops or isolated execution hosts.
+Local workspaces cannot currently be parked, and Codex edit and remote review
+settings are not serialized into restore specifications.
+
+With bridgectl 1.14.2 or newer, a fresh local `/workspace` is trusted for
+Claude Code before repository clones. Future content in a trusted directory
+can include executable hooks, so trust every writer to the workspace. Bootstrap
+requires an empty directory on the root filesystem and stops if trust fails.
+This writes a Claude project entry without changing ACLs, Bridge project
+approvals, or tool permissions. EFS workspaces and older AMIs retain their
+existing trust setting.
+
+On a managed AMI with bridgectl 1.14.2 or newer, a fresh local workspace also
+gets the Codex `edit` preset. Bridgectl uses `workspace-write` and `on-request`
+for routine edits, builds, and tests. Bootstrap rejects unexpected ACL writers,
+custom launchers, and fallbacks. An explicit restrictive Codex policy keeps its
+setting and skips the default edit preset. Network access,
+writes outside the sandbox, and other escalations may still require a decision.
+EFS workspaces and older AMIs retain their existing Codex policy.
+
+### Remote command review defaults
+
+With a managed AMI and bridgectl 1.14.3 or newer, standard CLI-created desktops
+enable one-time remote review
+for verified Codex commands and interactive Claude exact Bash commands. The
+default image pin is 1.14.3. New managed desktops enable both review modes
+when the selected image carries that version.
+
+For AMIs without a visible `BridgeVersion` tag, supply the actual installed
+version with `--bridge-package-version`. This argument does not upgrade the
+image. EFS storage does not grant Claude folder trust or Codex workspace edits.
+
+- Codex requires Linux amd64 and kernel support for `SO_PEERPIDFD`. Bootstrap
+  downloads the official [Codex 0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
+  over HTTPS and verifies the uncompressed executable against bridgectl's
+  SHA-256 pin. It replaces only the stock Codex launcher in the Ubuntu user's
+  Bridge config. The normal 0.175.0 package stays installed. Custom launchers,
+  conflicting permission presets and provider fallbacks fail closed.
+- Claude requires the interactive hook provider and Claude Code 2.1.295 or
+  newer. An existing `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` still disables remote
+  review. The SDK does not offer exact Bash approval.
+
+The user service drop-in `zzz-approvals.conf` sets
+`BRIDGECTL_VERIFIED_CODEX_APPROVALS=1` and/or
+`BRIDGECTL_CLAUDE_EXACT_APPROVALS=1` on supported managed images. It removes
+the development-only experimental flag and any disabled gates. Keep these
+settings out of credential secrets. The service reads
+`persistence.db_path` from `~/.config/bridgectl/config.yaml` and requires
+`/home/ubuntu/.config/bridgectl/sessions.db`. Bridge service-account enrollment
+happens after startup and grants no command approval.
+
+Check the session's advertised capabilities, then inspect the exact pending
+request. Only approve or reject an eligible, complete, unredacted request after
+reviewing command, directory and scope. An empty decision list requires local
+review. These defaults neither save a decision nor approve a command
+automatically.
+
 ### Noninteractive setup
 
 `setup --non-interactive` takes values from command flags, environment
@@ -621,7 +682,7 @@ The CLI looks for `packer/variables.pkrvars.hcl` by default (override with `--va
 ```hcl
 # packer/variables.pkrvars.hcl
 aws_region              = "us-east-2"   # dev region; use us-east-1 for prod, us-west-2 for test
-bridgectl_version       = "v1.13.2"
+bridgectl_version       = "v1.14.3"
 ballast_version         = "v6.0.0"
 ballast_sha256          = "7934caa6c215a274bd46cdaeb3b5a5298cef6fac1c4fa4409f31139ba4fe7e39"
 bilge_version           = "v2.2.4"
@@ -634,7 +695,7 @@ go_version              = "1.26.0"
 uv_version              = "0.12.3"
 ```
 
-Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.13.2`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. In the companion app create form, enter the same value in **Bridgectl package version for an older AMI**. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
+Keep `bridgectl_version` synchronized with `BridgectlVersion` in `internal/provision/cloudinit.go` (currently `v1.14.3`). Rebuild the CLI and AMI together when changing the pin. New desktops use the selected AMI's `ec2:SharedTag/BridgeVersion` tag (or its ordinary `BridgeVersion` tag in the owning account) as their package expectation, and saved restore specifications retain that expectation when the CLI is later upgraded. For older shared images without a visible version tag, supply the installed Debian package version with `--bridge-package-version`. In the companion app create form, enter the same value in **Bridgectl package version for an older AMI**. Changing the pin does not upgrade existing desktops or replace their standalone bridgectl configuration. The E2E runner's explicit `--bridgectl-binary` still overrides the installed binary for branch testing. The `bilge_sha256` and `helm_sha256` pins must match their official linux-amd64 release archives.
 
 The AMI also bakes Playwright `1.63.0` and its matching Chromium and headless browser into `/opt/desktopctl/playwright-browsers`. `PLAYWRIGHT_BROWSERS_PATH` is set for desktop logins and systemd services; project tests still use their own `@playwright/test` dependency. To reuse the baked browser without downloads, pin the project to the same Playwright version and run its normal test command. A different Playwright version may require a different browser revision; install that revision into a project-specific path or update the AMI pin and rebuild. The Packer bake launches headless Chromium as `ubuntu`, and a fresh desktop should be checked with a minimal project-local test using `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and network access disabled. Existing desktops need replacement with the new AMI. GitHub-hosted CI continues installing Chromium separately.
 

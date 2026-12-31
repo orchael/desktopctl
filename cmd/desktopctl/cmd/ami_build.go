@@ -470,6 +470,7 @@ func publishSharedAMIMetadata(ctx context.Context, regions []string, amiIDs map[
 			verified, verifyErr := awsx.DescribeAMI(ctx, awsCfg, amiID)
 			if verifyErr == nil && verified.ID == amiID &&
 				verified.Tags["ec2:SharedTag/BridgeVersion"] == info.Tags["BridgeVersion"] &&
+				verified.Tags["ec2:SharedTag/ManagedProviderHelperSHA256"] == info.Tags["ManagedProviderHelperSHA256"] &&
 				verified.Tags["ec2:SharedTag/HibernationVerified"] == "false" {
 				break
 			}
@@ -517,10 +518,15 @@ func sharedAMITagInput(amiID string, info *awsx.AMIInfo) (*ec2.CreateTagsInput, 
 	if info.Tags["HibernationVerified"] != "false" {
 		return nil, fmt.Errorf("built AMI must start with HibernationVerified=false")
 	}
+	helperSHA := info.Tags["ManagedProviderHelperSHA256"]
+	if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(helperSHA) {
+		return nil, fmt.Errorf("built AMI has no valid ManagedProviderHelperSHA256 tag")
+	}
 	return &ec2.CreateTagsInput{
 		Resources: []string{amiID},
 		Tags: []ec2types.Tag{
 			{Key: aws.String("ec2:SharedTag/BridgeVersion"), Value: aws.String(version)},
+			{Key: aws.String("ec2:SharedTag/ManagedProviderHelperSHA256"), Value: aws.String(helperSHA)},
 			{Key: aws.String("ec2:SharedTag/HibernationVerified"), Value: aws.String("false")},
 		},
 	}, nil

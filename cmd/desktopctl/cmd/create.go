@@ -794,43 +794,52 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	} else if createBridgePackageVersion != "" {
 		bridgePackageVersion = strings.TrimPrefix(createBridgePackageVersion, "v")
 	}
+	preinstalled := amiID != "" && !createBootstrapPackages
+	managedProviderHelperSHA256 := awsx.AMIMetadataTag(amiInfo, "ManagedProviderHelperSHA256")
+	trustWorkspace, codexEdits, remoteApprovals := defaultManagedProviderFeatures(
+		createBootstrapProfile, createWorkspaceMode, preinstalled, bridgePackageVersion, managedProviderHelperSHA256 != "")
 	bootCfg := &provision.BootstrapConfig{
-		DesktopID:                  desktopID,
-		Hostname:                   hostname,
-		GitHubOwner:                owner,
-		Repos:                      req.Repos,
-		WorkspacePath:              "/workspace",
-		BridgePort:                 cfg.Agent.BridgePort,
-		BridgeEnrollmentSecretPath: bridgeEnrollmentSecret,
-		DesktopProfile:             desktopProfile,
-		NoVNCHTTPPort:              provision.DefaultNoVNCHTTPPort,
-		NoVNCHTTPSPort:             provision.DefaultNoVNCHTTPSPort,
-		PublicNoVNC:                cfg.Desktop.PublicNoVNC,
-		PublicNoVNCHTTP01Handoff:   cfg.Desktop.PublicNoVNCHTTP01Handoff,
-		CertbotEmail:               "admin@orchael.ai",
-		GitHubSecretPath:           gitHubSecret,
-		PublicGitHubSources:        publicGitHubSources,
-		TailscaleNetwork:           tailscaleNetwork,
-		TailscaleSecretPath:        tailscaleSecretPath,
-		StepCAServerDNS:            stepCAServer,
-		StepCAFingerprint:          stepCAFingerprint,
-		StepCAProvisioner:          stepCAProvisioner,
-		StepCASecretPath:           stepCASecretPath,
-		StepCAClients:              stepCAClients,
-		AWSRegion:                  cfg.AWS.Region,
-		Environment:                env,
-		BridgeMCPEnvironment:       createBridgeMCPEnvironment,
-		WorkspaceMode:              createWorkspaceMode,
-		WorkspaceName:              createWorkspaceName,
-		PackagesPreInstalled:       amiID != "" && !createBootstrapPackages,
-		BridgePackageVersion:       bridgePackageVersion,
-		NoDNS:                      createNoDNS,
-		SSHPublicKey:               sshPubKey,
-		GitUserName:                cfg.GitHub.GitUserName,
-		GitUserEmail:               cfg.GitHub.GitUserEmail,
-		NPMGitHubScopes:            npmGitHubScopes,
-		SwapSizeGB:                 swapSizeGB,
-		AVDs:                       avds,
+		DesktopID:                   desktopID,
+		Hostname:                    hostname,
+		GitHubOwner:                 owner,
+		Repos:                       req.Repos,
+		WorkspacePath:               "/workspace",
+		TrustClaudeWorkspace:        trustWorkspace,
+		CodexWorkspaceEdits:         codexEdits,
+		VerifiedCodexApprovals:      remoteApprovals,
+		ClaudeExactApprovals:        remoteApprovals,
+		ManagedProviderHelperSHA256: managedProviderHelperSHA256,
+		BridgePort:                  cfg.Agent.BridgePort,
+		BridgeEnrollmentSecretPath:  bridgeEnrollmentSecret,
+		DesktopProfile:              desktopProfile,
+		NoVNCHTTPPort:               provision.DefaultNoVNCHTTPPort,
+		NoVNCHTTPSPort:              provision.DefaultNoVNCHTTPSPort,
+		PublicNoVNC:                 cfg.Desktop.PublicNoVNC,
+		PublicNoVNCHTTP01Handoff:    cfg.Desktop.PublicNoVNCHTTP01Handoff,
+		CertbotEmail:                "admin@orchael.ai",
+		GitHubSecretPath:            gitHubSecret,
+		PublicGitHubSources:         publicGitHubSources,
+		TailscaleNetwork:            tailscaleNetwork,
+		TailscaleSecretPath:         tailscaleSecretPath,
+		StepCAServerDNS:             stepCAServer,
+		StepCAFingerprint:           stepCAFingerprint,
+		StepCAProvisioner:           stepCAProvisioner,
+		StepCASecretPath:            stepCASecretPath,
+		StepCAClients:               stepCAClients,
+		AWSRegion:                   cfg.AWS.Region,
+		Environment:                 env,
+		BridgeMCPEnvironment:        createBridgeMCPEnvironment,
+		WorkspaceMode:               createWorkspaceMode,
+		WorkspaceName:               createWorkspaceName,
+		PackagesPreInstalled:        preinstalled,
+		BridgePackageVersion:        bridgePackageVersion,
+		NoDNS:                       createNoDNS,
+		SSHPublicKey:                sshPubKey,
+		GitUserName:                 cfg.GitHub.GitUserName,
+		GitUserEmail:                cfg.GitHub.GitUserEmail,
+		NPMGitHubScopes:             npmGitHubScopes,
+		SwapSizeGB:                  swapSizeGB,
+		AVDs:                        avds,
 	}
 	agentSecret := agentSecretPath
 	if cfg.SaaSMode {
@@ -1100,7 +1109,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	var profileRunner profileBootstrapRunner
-	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createDeferReadiness)
+	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, bootCfg.TrustClaudeWorkspace, bootCfg.ManagedProviderSetup(), createDeferReadiness)
 	if readinessReason != "" {
 		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
 		if err != nil {
@@ -1264,7 +1273,7 @@ func resolveBridgeEnrollmentSecret(configured, override string, changed bool) st
 	return configured
 }
 
-func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, deferReadiness bool) string {
+func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollmentSecret string, trustClaudeWorkspace, providerSetup, deferReadiness bool) string {
 	if deferReadiness {
 		return ""
 	}
@@ -1277,7 +1286,25 @@ func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollm
 	if bridgeEnrollmentSecret != "" {
 		return "bridge-enrollment"
 	}
+	if trustClaudeWorkspace {
+		return "claude-workspace"
+	}
+	if providerSetup {
+		return "managed-providers"
+	}
 	return ""
+}
+
+// Default only to capabilities supported by the selected image and workspace.
+// Older AMIs and retained workspaces keep their existing provider policy.
+func defaultManagedProviderFeatures(profile, workspaceMode string, preinstalled bool, bridgeVersion string, managedHelper bool) (trust, edits, approvals bool) {
+	if profile != "standard" {
+		return false, false, false
+	}
+	trust = workspaceMode == workspaceModeLocal && provision.SupportsBridgePatch(bridgeVersion, 2)
+	edits = trust && preinstalled && managedHelper
+	approvals = preinstalled && managedHelper && provision.SupportsBridgePatch(bridgeVersion, 3)
+	return trust, edits, approvals
 }
 
 func validateBridgeEnrollmentSecretIsolation(ctx context.Context, enrollmentPath string, otherPaths []string, resolveARN func(context.Context, string) (string, error)) error {
@@ -1331,12 +1358,18 @@ var secretPathSlugRe = regexp.MustCompile(`[^A-Za-z0-9_+=.@-]+`)
 
 func gzipBase64UserData(userData string) (string, error) {
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return "", err
+	}
 	if _, err := zw.Write([]byte(userData)); err != nil {
 		return "", err
 	}
 	if err := zw.Close(); err != nil {
 		return "", err
+	}
+	if buf.Len() > 16*1024 {
+		return "", fmt.Errorf("compressed EC2 user-data is %d bytes (limit 16384)", buf.Len())
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }

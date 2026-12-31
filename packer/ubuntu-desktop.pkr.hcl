@@ -13,7 +13,7 @@ packer {
 
 variable "bridgectl_version" {
   type        = string
-  description = "bridgectl release tag (e.g. v1.13.2)"
+  description = "bridgectl release tag (e.g. v1.14.3)"
 }
 
 variable "build_instance_type" {
@@ -320,6 +320,7 @@ source "amazon-ebs" "ubuntu" {
     DesktopctlMajor            = var.desktopctl_major
     BuildDate                  = var.build_date
     BridgeVersion              = local.bridge_version
+    ManagedProviderHelperSHA256 = sha256(file("${path.root}/../internal/provision/verified_approvals.py"))
     HibernationVerified        = "false"
     BallastVersion             = var.ballast_version
     BilgeVersion               = var.bilge_version

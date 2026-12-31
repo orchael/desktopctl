@@ -188,6 +188,7 @@ func TestSharedAMITagInputTargetsOnlyImage(t *testing.T) {
 	const amiID = "ami-built"
 	info := &awsx.AMIInfo{ID: amiID, Tags: map[string]string{
 		"BridgeVersion": "v1.13.2", "HibernationVerified": "false",
+		"ManagedProviderHelperSHA256": strings.Repeat("a", 64),
 	}}
 	input, err := sharedAMITagInput(amiID, info)
 	if err != nil {
@@ -201,11 +202,16 @@ func TestSharedAMITagInputTargetsOnlyImage(t *testing.T) {
 		got[aws.ToString(tag.Key)] = aws.ToString(tag.Value)
 	}
 	want := map[string]string{
-		"ec2:SharedTag/BridgeVersion":       "v1.13.2",
-		"ec2:SharedTag/HibernationVerified": "false",
+		"ec2:SharedTag/BridgeVersion":               "v1.13.2",
+		"ec2:SharedTag/ManagedProviderHelperSHA256": strings.Repeat("a", 64),
+		"ec2:SharedTag/HibernationVerified":         "false",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("shared tags = %v, want %v", got, want)
+	}
+	sharedImage := &awsx.AMIInfo{Tags: got}
+	if digest := awsx.AMIMetadataTag(sharedImage, "ManagedProviderHelperSHA256"); digest != strings.Repeat("a", 64) {
+		t.Fatalf("recipient-visible helper digest = %q", digest)
 	}
 	for _, tc := range []struct {
 		name string
@@ -215,6 +221,8 @@ func TestSharedAMITagInputTargetsOnlyImage(t *testing.T) {
 		{name: "different image", id: "ami-other", info: info},
 		{name: "missing image", id: amiID},
 		{name: "missing version", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"HibernationVerified": "false"}}},
+		{name: "missing helper digest", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"BridgeVersion": "v1.14.3", "HibernationVerified": "false"}}},
+		{name: "malformed helper digest", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"BridgeVersion": "v1.14.3", "HibernationVerified": "false", "ManagedProviderHelperSHA256": "bad"}}},
 		{name: "verified before testing", id: amiID, info: &awsx.AMIInfo{ID: amiID, Tags: map[string]string{"BridgeVersion": "v1.13.2", "HibernationVerified": "true"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

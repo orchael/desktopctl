@@ -37,14 +37,17 @@ func (f *fakeProfileBootstrapRunner) Result(context.Context, string, string) (st
 
 func TestCompleteCreateReadinessWaitsForSelectedProfile(t *testing.T) {
 	for _, tc := range []struct {
-		name, profile, result string
-		wantState             store.LifecycleState
-		wantError             bool
+		name, profile, result, wantPhase string
+		wantState                        store.LifecycleState
+		wantError                        bool
 	}{
 		{name: "no profile", wantState: store.StateReady},
 		{name: "profile succeeded", profile: "markcallen/ai-desktop-profile", result: "Success", wantState: store.StateReady},
 		{name: "profile failed", profile: "markcallen/ai-desktop-profile", result: "Failed", wantState: store.StateFailed, wantError: true},
-		{name: "Bridge enrollment failed without profile", profile: "bridge-enrollment", result: "Failed", wantState: store.StateFailed, wantError: true},
+		{name: "package bootstrap failed", profile: "bootstrap-packages", result: "Failed", wantState: store.StateFailed, wantError: true, wantPhase: "bootstrap-packages"},
+		{name: "Bridge enrollment failed without profile", profile: "bridge-enrollment", result: "Failed", wantState: store.StateFailed, wantError: true, wantPhase: "bridge-enrollment"},
+		{name: "Claude trust failed without profile", profile: "claude-workspace", result: "Failed", wantState: store.StateFailed, wantError: true, wantPhase: "claude-workspace"},
+		{name: "managed providers failed without profile", profile: "managed-providers", result: "Failed", wantState: store.StateFailed, wantError: true, wantPhase: "managed-providers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := store.NewInMemoryStore()
@@ -68,8 +71,8 @@ func TestCompleteCreateReadinessWaitsForSelectedProfile(t *testing.T) {
 				t.Fatal("did not wait for SSM to become online")
 			}
 			wantPhase := "desktop-profile"
-			if tc.profile == "bridge-enrollment" {
-				wantPhase = "bridge-enrollment"
+			if tc.wantPhase != "" {
+				wantPhase = tc.wantPhase
 			}
 			if tc.wantError && (got.FailurePhase != wantPhase || !strings.Contains(got.FailureMsg, "bootstrap")) {
 				t.Fatalf("failure was not recorded: %+v", got)

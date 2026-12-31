@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"text/template"
 
@@ -35,52 +37,57 @@ var runnerAgentContextScript string
 
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
-	BridgectlVersion      = "v1.13.2"
+	BridgectlVersion      = "v1.14.3"
 	DefaultNoVNCHTTPPort  = 8080
 	DefaultNoVNCHTTPSPort = 8443
 )
 
 // BootstrapConfig holds the parameters for rendering the cloud-init user-data.
 type BootstrapConfig struct {
-	PublicNoVNC                bool
-	PublicNoVNCHTTP01Handoff   bool
-	DesktopID                  string
-	Hostname                   string // FQDN used for certbot cert and novnc-desktop cert path
-	GitHubOwner                string
-	Repos                      []string
-	WorkspacePath              string
-	WorkspaceMode              string
-	WorkspaceName              string
-	EFSFileSystemID            string
-	EFSAccessPointID           string
-	BridgePort                 int
-	DesktopProfile             string // optional owner/repository[:path] profile installed as ubuntu
-	NoVNCHTTPPort              int
-	NoVNCHTTPSPort             int
-	CertbotEmail               string
-	GitHubSecretPath           string   // AWS Secrets Manager path: /desktopctl/<owner>/github
-	PublicGitHubSources        bool     // clone public repositories and profiles without SSH credentials
-	AgentSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
-	BridgeEnrollmentSecretPath string   // separate Secrets Manager JSON secret for Bridge machine login
-	BridgePackageVersion       string   // exact preinstalled Debian version for a bound execution image
-	ProfileSecretPath          string   // selected profile's required AWS Secrets Manager secret
-	DesktopSecretPaths         []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
-	TailscaleNetwork           string   // optional Tailscale tailnet/network name
-	TailscaleSecretPath        string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
-	StepCAServerDNS            string   // optional step-ca DNS name
-	StepCAFingerprint          string   // optional step-ca root fingerprint for non-interactive bootstrap
-	StepCAProvisioner          string   // step-ca provisioner used for bridge host certs
-	StepCASecretPath           string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
-	StepCAClients              []StepCAClient
-	AWSRegion                  string
-	Environment                string
-	BridgeMCPEnvironment       string // optional dev|prod override for the user-level Bridge MCP endpoint
-	PackagesPreInstalled       bool
-	NoDNS                      bool
-	SSHPublicKey               string // ed25519/RSA public key injected into ubuntu's authorized_keys
-	GitUserName                string // git config user.name written to ubuntu's global git config
-	GitUserEmail               string // git config user.email written to ubuntu's global git config
-	NPMGitHubScopes            []string
+	PublicNoVNC                 bool
+	PublicNoVNCHTTP01Handoff    bool
+	DesktopID                   string
+	Hostname                    string // FQDN used for certbot cert and novnc-desktop cert path
+	GitHubOwner                 string
+	Repos                       []string
+	WorkspacePath               string
+	WorkspaceMode               string
+	WorkspaceName               string
+	TrustClaudeWorkspace        bool   `json:",omitempty"`
+	CodexWorkspaceEdits         bool   `json:"-"`
+	VerifiedCodexApprovals      bool   `json:"-"`
+	ClaudeExactApprovals        bool   `json:"-"`
+	ManagedProviderHelperSHA256 string `json:"-"` // SHA-256 of the helper baked into the selected AMI
+	EFSFileSystemID             string
+	EFSAccessPointID            string
+	BridgePort                  int
+	DesktopProfile              string // optional owner/repository[:path] profile installed as ubuntu
+	NoVNCHTTPPort               int
+	NoVNCHTTPSPort              int
+	CertbotEmail                string
+	GitHubSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/github
+	PublicGitHubSources         bool     // clone public repositories and profiles without SSH credentials
+	AgentSecretPath             string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
+	BridgeEnrollmentSecretPath  string   // separate Secrets Manager JSON secret for Bridge machine login
+	BridgePackageVersion        string   // exact preinstalled Debian version for a bound execution image
+	ProfileSecretPath           string   // selected profile's required AWS Secrets Manager secret
+	DesktopSecretPaths          []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
+	TailscaleNetwork            string   // optional Tailscale tailnet/network name
+	TailscaleSecretPath         string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
+	StepCAServerDNS             string   // optional step-ca DNS name
+	StepCAFingerprint           string   // optional step-ca root fingerprint for non-interactive bootstrap
+	StepCAProvisioner           string   // step-ca provisioner used for bridge host certs
+	StepCASecretPath            string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
+	StepCAClients               []StepCAClient
+	AWSRegion                   string
+	Environment                 string
+	BridgeMCPEnvironment        string // optional dev|prod override for the user-level Bridge MCP endpoint
+	PackagesPreInstalled        bool
+	NoDNS                       bool
+	SSHPublicKey                string // ed25519/RSA public key injected into ubuntu's authorized_keys
+	GitUserName                 string // git config user.name written to ubuntu's global git config
+	GitUserEmail                string // git config user.email written to ubuntu's global git config
+	NPMGitHubScopes             []string
 	// SwapSizeGB is the size of the swap file to create in GiB.
 	// 0 means no swap file is created.
 	SwapSizeGB int
@@ -88,6 +95,17 @@ type BootstrapConfig struct {
 	// Requires the Android SDK to be pre-installed in the AMI (ANDROID_HOME=/opt/android-sdk).
 	// Empty means no AVDs are created.
 	AVDs []config.AVDConfig
+}
+
+// RemoteApprovals reports explicit create-time choices. Restore and execution
+// hosts do not inherit remote decision authority from serialized settings.
+func (cfg *BootstrapConfig) RemoteApprovals() bool {
+	return cfg.VerifiedCodexApprovals || cfg.ClaudeExactApprovals
+}
+
+// ManagedProviderSetup runs before repository clones and daemon startup.
+func (cfg *BootstrapConfig) ManagedProviderSetup() bool {
+	return cfg.CodexWorkspaceEdits || cfg.RemoteApprovals()
 }
 
 type StepCAClient struct {
@@ -291,6 +309,13 @@ runcmd:
     )
 {{- else}}
   - mkdir -p {{ .WorkspacePath }}
+{{- if or .TrustClaudeWorkspace .CodexWorkspaceEdits}}
+  - |
+    if [ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]; then
+      echo "ERROR: provider setup requires a local /workspace on the root filesystem" >&2
+      exit 1
+    fi
+{{- end}}
   - chown ubuntu:ubuntu {{ .WorkspacePath }}
 {{- end}}
   - desktopctl-ts "workspace_ready"
@@ -1053,7 +1078,7 @@ runcmd:
 
   # --- suppress Claude Code first-run onboarding (blocks non-interactive use) ---
   - |
-    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'
+    sudo -H -u ubuntu env CLAUDE_JSON=/home/ubuntu/.claude.json python3 - <<'PY'{{ if .TrustClaudeWorkspace }} || exit 1{{ end }}
     import json
     import os
     import tempfile
@@ -1170,6 +1195,48 @@ runcmd:
       /usr/bin/python3 /opt/desktopctl/runner_agent_context.py --home /home/ubuntu --workspace '{{ .WorkspacePath }}'{{ if .DesktopProfile }} --profile-context '/home/ubuntu/.local/share/desktopctl/profiles/{{ .DesktopProfileOwner }}/{{ .DesktopProfileRepository }}{{ if .DesktopProfilePath }}/{{ .DesktopProfilePath }}{{ end }}/agent-context.md'{{ end }} || exit 1
     ) || exit 1
 
+{{- if .TrustClaudeWorkspace}}
+  # --- operator requested Claude trust for a clean local workspace ---
+  - |
+    installed=$(dpkg-query -W -f='${Version}' bridgectl) || exit 1
+    if [ "$installed" != "{{ .BridgePackageVersion }}" ]; then
+      echo "ERROR: unexpected bridgectl package for Claude trust" >&2
+      exit 1
+    fi
+    entry=$(sudo -H -u ubuntu /usr/bin/find /workspace -mindepth 1 -maxdepth 1 -printf x -quit) || exit 1
+    if [ -n "$entry" ]; then
+      echo "ERROR: Claude trust requires an empty /workspace" >&2
+      exit 1
+    fi
+    sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1
+{{- end}}
+
+{{- if .ManagedProviderSetup}}
+  # --- managed provider settings, separate from onboarding and enrollment ---
+  - |
+    # A desktop profile may already have started bridgectl. Stop its old
+    # process before changing provider launchers and approval environment.
+    uid=$(id -u ubuntu)
+    if systemctl is-active --quiet user@${uid}.service; then
+      sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${uid} systemctl --user stop bridgectl.service || exit 1
+    fi
+    helper=/usr/local/bin/desktopctl-verified-approvals
+    if [ -L "$helper" ] || [ ! -f "$helper" ] || [ ! -x "$helper" ] ||
+       [ "$(stat -c '%u:%g:%a' "$helper")" != "0:0:755" ] ||
+       [ "$(sha256sum "$helper" | cut -d ' ' -f1)" != "{{ .ManagedProviderHelperSHA256 }}" ]; then
+      echo "ERROR: managed provider helper is missing or differs from the selected AMI" >&2
+      exit 1
+    fi
+    if [ "$(dpkg-query -W -f='${Version}' bridgectl)" != "{{ .BridgePackageVersion }}" ]; then
+      echo "ERROR: unexpected bridgectl package for provider setup" >&2
+      exit 1
+    fi
+{{- if .VerifiedCodexApprovals}}
+    /usr/bin/python3 -I "$helper" --install-codex || exit 1
+{{- end}}
+    sudo -H -u ubuntu /usr/bin/python3 -I "$helper"{{ if .VerifiedCodexApprovals }} --codex{{ end }}{{ if .ClaudeExactApprovals }} --claude{{ end }}{{ if .CodexWorkspaceEdits }} --workspace-edits{{ end }} || exit 1
+{{- end}}
+
   # --- clone repositories ---
 {{ range .Repos }}
   - |
@@ -1276,6 +1343,28 @@ runcmd:
     chmod 600 /home/ubuntu/.config/bridgectl/config.yaml
 {{- end}}
 
+    # Apply only to the desktop daemon. Secret imports cannot enable disabled gates.
+    sudo -H -u ubuntu /usr/bin/tee /home/ubuntu/.config/systemd/user/bridgectl.service.d/zzz-approvals.conf >/dev/null <<'UNIT' || exit 1
+    [Service]
+    UnsetEnvironment=BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS
+{{- if or .CodexWorkspaceEdits .VerifiedCodexApprovals}}
+    UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED
+{{- end}}
+{{- if .ClaudeExactApprovals}}
+    UnsetEnvironment=BRIDGE_CLAUDE_UNPROTECTED
+{{- end}}
+{{- if .VerifiedCodexApprovals}}
+    Environment=BRIDGECTL_VERIFIED_CODEX_APPROVALS=1
+{{- else}}
+    UnsetEnvironment=BRIDGECTL_VERIFIED_CODEX_APPROVALS
+{{- end}}
+{{- if .ClaudeExactApprovals}}
+    Environment=BRIDGECTL_CLAUDE_EXACT_APPROVALS=1
+{{- else}}
+    UnsetEnvironment=BRIDGECTL_CLAUDE_EXACT_APPROVALS
+{{- end}}
+    UNIT
+
     # Ensure linger is enabled (may not persist to cloud-init phase from AMI)
     loginctl enable-linger ubuntu 2>/dev/null || true
 
@@ -1289,10 +1378,20 @@ runcmd:
     systemctl start user@${UBUNTU_UID}.service 2>/dev/null || true
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user disable --now bridge.service 2>/dev/null || true
     ln -sfn /dev/null /home/ubuntu/.config/systemd/user/bridge.service
+{{- if .ManagedProviderSetup}}
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user restart bridgectl
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user is-active --quiet bridgectl
+{{- else}}
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload || echo "WARNING: daemon-reload failed; user bus may not be ready yet"
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl || echo "WARNING: bridgectl enable failed; it will be enabled at next login"
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl || echo "WARNING: bridgectl user service failed to start; it will start at next login"
+{{- end}}
     )
+{{- if .ManagedProviderSetup}}
+    [ "$?" -eq 0 ] || exit 1
+{{- end}}
   - desktopctl-ts "services_started"
 
 {{- if .BridgeEnrollmentSecretPath}}
@@ -1499,6 +1598,16 @@ runcmd:
 final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 `
 
+// SupportsBridgePatch accepts stable numeric releases with the required 1.14 patch features.
+func SupportsBridgePatch(version string, minimumPatch int) bool {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch); err != nil ||
+		fmt.Sprintf("%d.%d.%d", major, minor, patch) != version || minor < 0 || patch < 0 {
+		return false
+	}
+	return major > 1 || major == 1 && (minor > 14 || minor == 14 && patch >= minimumPatch)
+}
+
 // RenderCloudInit renders the cloud-init user-data for the given config.
 func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	if cfg.BridgePackageVersion != "" && !executionBridgePackageVersion.MatchString(cfg.BridgePackageVersion) {
@@ -1606,6 +1715,24 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
 	if cfg.BridgePackageVersion != "" {
 		bridgePackageVersion = cfg.BridgePackageVersion
+	}
+	if cfg.RemoteApprovals() && (!cfg.PackagesPreInstalled || !SupportsBridgePatch(bridgePackageVersion, 3)) {
+		return "", errors.New("remote approvals require a managed AMI with stable bridgectl 1.14.3 or newer")
+	}
+	if cfg.CodexWorkspaceEdits && !cfg.PackagesPreInstalled {
+		return "", errors.New("provisioning Codex workspace edits requires a managed AMI")
+	}
+	if cfg.ManagedProviderSetup() && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(cfg.ManagedProviderHelperSHA256) {
+		return "", errors.New("managed provider setup requires a valid baked helper SHA-256 from the selected AMI")
+	}
+	if cfg.TrustClaudeWorkspace || cfg.CodexWorkspaceEdits {
+		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
+			cfg.EFSFileSystemID != "" || cfg.EFSAccessPointID != "" {
+			return "", errors.New("provider setup requires a fresh local /workspace")
+		}
+		if !SupportsBridgePatch(bridgePackageVersion, 2) {
+			return "", errors.New("provider setup requires a stable bridgectl release 1.14.2 or newer")
+		}
 	}
 	bridgeMCPEnvironment := cfg.BridgeMCPEnvironment
 	if bridgeMCPEnvironment == "" {

@@ -766,7 +766,7 @@ func TestRenderCloudInit_runcmdEntriesAreStrings(t *testing.T) {
 
 func TestBridgectlReleasePin(t *testing.T) {
 	// AUTH-5: image builds and boot-time validation must target the same release.
-	const want = "v1.13.2"
+	const want = "v1.14.3"
 	if BridgectlVersion != want {
 		t.Errorf("CLI bridge pin = %q, want %q", BridgectlVersion, want)
 	}
@@ -786,8 +786,272 @@ func TestBridgectlReleasePin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.13.2"`) {
-			t.Errorf("cloud-init must require package 1.13.2 (preinstalled=%v)", preinstalled)
+		if !strings.Contains(out, `EXPECTED_BRIDGE_VERSION="1.14.3"`) {
+			t.Errorf("cloud-init must require package 1.14.3 (preinstalled=%v)", preinstalled)
+		}
+	}
+}
+
+const testManagedProviderHelperSHA256 = "56757a12d8974a26b81c4763e0565c543888a700adbf221c45a4375e02e1bb62"
+
+func TestManagedProviderRequiresBakedHelperDigest(t *testing.T) {
+	cfg := &BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.3", WorkspacePath: "/workspace", WorkspaceMode: "local"}
+	for _, digest := range []string{"", "bad", strings.Repeat("A", 64), strings.Repeat("a", 63) + "'"} {
+		cfg.ManagedProviderHelperSHA256 = digest
+		if _, err := RenderCloudInit(cfg); err == nil {
+			t.Fatalf("accepted invalid baked helper digest %q", digest)
+		}
+	}
+	cfg.ManagedProviderHelperSHA256 = testManagedProviderHelperSHA256
+	if _, err := RenderCloudInit(cfg); err != nil {
+		t.Fatalf("rejected valid baked helper digest: %v", err)
+	}
+}
+
+func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
+	cfg := BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.2", ManagedProviderHelperSHA256: testManagedProviderHelperSHA256}
+	out, err := RenderCloudInit(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper" --workspace-edits || exit 1`)
+	guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
+	clone := strings.Index(out, "# --- clone repositories ---")
+	if !strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") || guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user restart bridgectl") {
+		t.Fatal("workspace checks must run on a local empty desktop before clone and startup")
+	}
+	for _, disabled := range []string{`/usr/bin/python3 -I "$helper" --install-codex`, "APPROVALS=1", "trust-claude-workspace"} {
+		if strings.Contains(out, disabled) {
+			t.Fatalf("unexpected provisioning with edit alone: %s", disabled)
+		}
+	}
+	saved, err := json.Marshal(cfg)
+	if err != nil || strings.Contains(string(saved), "CodexWorkspaceEdits") {
+		t.Fatal("restores must not inherit Codex edit authority")
+	}
+	cfg.VerifiedCodexApprovals = true
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("workspace edits must not bypass the remote review version check")
+	}
+	cfg.BridgePackageVersion = "1.14.3"
+	out, err = RenderCloudInit(&cfg)
+	if err != nil || !strings.Contains(out, `"$helper" --codex --workspace-edits || exit 1`) {
+		t.Fatalf("combined review and edits did not reach helper: %v", err)
+	}
+}
+
+func TestCodexWorkspaceEditsRejectUnsafeHosts(t *testing.T) {
+	for _, cfg := range []BootstrapConfig{
+		{WorkspacePath: "/tmp"}, {WorkspaceMode: "efs"}, {WorkspaceName: "retained"},
+		{EFSFileSystemID: "fs-123"}, {EFSAccessPointID: "fsap-123"}, {BridgePackageVersion: "1.14.1"},
+	} {
+		cfg.CodexWorkspaceEdits = true
+		cfg.PackagesPreInstalled = true
+		cfg.ManagedProviderHelperSHA256 = testManagedProviderHelperSHA256
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Fatalf("accepted unsafe Codex edits: %+v", cfg)
+		}
+	}
+	cfg := BootstrapConfig{CodexWorkspaceEdits: true, BridgePackageVersion: "1.14.3", NoDNS: true, BridgeEnrollmentSecretPath: "/bridge"}
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("accepted base image")
+	}
+	cfg.PackagesPreInstalled = true
+	if _, err := RenderExecutionCreateCloudInit(&cfg); err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("expected execution bootstrap rejection: %v", err)
+	}
+}
+
+func TestRemoteApprovalProvisioning(t *testing.T) {
+	const codex = "BRIDGECTL_VERIFIED_CODEX_APPROVALS"
+	const claude = "BRIDGECTL_CLAUDE_EXACT_APPROVALS"
+	const experimental = "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS"
+	for _, tc := range []struct {
+		codex, claude bool
+		args          string
+	}{
+		{false, false, ""},
+		{true, false, " --codex"},
+		{false, true, " --claude"},
+		{true, true, " --codex --claude"},
+	} {
+		cfg := &BootstrapConfig{
+			DesktopID: "d-review", PackagesPreInstalled: true, BridgePackageVersion: "1.14.3",
+			VerifiedCodexApprovals: tc.codex, ClaudeExactApprovals: tc.claude,
+			ManagedProviderHelperSHA256: testManagedProviderHelperSHA256,
+			BridgeEnrollmentSecretPath:  "/bridge",
+		}
+		out, err := RenderCloudInit(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") != tc.codex ||
+			strings.Contains(out, "UnsetEnvironment=BRIDGE_CLAUDE_UNPROTECTED") != tc.claude {
+			t.Fatal("opted-in providers must not inherit unprotected mode")
+		}
+		for key, want := range map[string]bool{codex: tc.codex, claude: tc.claude, experimental: false} {
+			if strings.Contains(out, "Environment="+key+"=1") != want || strings.Contains(out, "UnsetEnvironment="+key) == want {
+				t.Fatalf("unexpected %s policy for %+v", key, tc)
+			}
+		}
+		install := strings.Index(out, `/usr/bin/python3 -I "$helper" --install-codex || exit 1`)
+		if (install >= 0) != tc.codex || strings.Contains(out, "desktopctl-verified-approvals") != cfg.RemoteApprovals() {
+			t.Fatalf("unexpected provider installation for %+v", tc)
+		}
+		if !cfg.RemoteApprovals() {
+			continue
+		}
+		if strings.Contains(out, "cat >/usr/local/bin/desktopctl-verified-approvals") ||
+			!strings.Contains(out, "stat -c '%u:%g:%a'") || !strings.Contains(out, testManagedProviderHelperSHA256) {
+			t.Fatal("provider helper must be verified against the baked AMI")
+		}
+		check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper"`+tc.args+" || exit 1")
+		unit := strings.Index(out, "zzz-approvals.conf")
+		stop := strings.Index(out, "systemctl --user stop bridgectl.service || exit 1")
+		start := strings.Index(out, "systemctl --user restart bridgectl")
+		active := strings.Index(out, "systemctl --user is-active --quiet bridgectl")
+		enroll := strings.Index(out, "# --- enroll this desktop in Bridge")
+		if stop < 0 || stop >= check || (install >= 0 && (stop >= install || install >= check)) || check >= unit || unit >= start || start >= active || active >= enroll {
+			t.Fatalf("incorrect daemon approval sequence for %+v", tc)
+		}
+		var doc struct {
+			RunCmd []any `yaml:"runcmd"`
+		}
+		if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range doc.RunCmd {
+			block, ok := entry.(string)
+			if !ok || !strings.Contains(block, "desktopctl-verified-approvals") && !strings.Contains(block, "zzz-approvals.conf") {
+				continue
+			}
+			cmd := exec.Command("sh", "-n")
+			cmd.Stdin = strings.NewReader(block)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("approval bootstrap syntax: %s (%v)", output, err)
+			}
+		}
+	}
+}
+
+func TestRemoteApprovalsRejectUnsupportedImagesAndExecution(t *testing.T) {
+	cfg := BootstrapConfig{
+		VerifiedCodexApprovals: true, ClaudeExactApprovals: true, PackagesPreInstalled: true,
+		BridgeEnrollmentSecretPath: "/bridge", NoDNS: true, AWSRegion: "us-east-1", GitHubOwner: "acme",
+	}
+	for _, version := range []string{"1.14.2", "1.14.3~rc1", "1.13.99"} {
+		cfg.BridgePackageVersion = version
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Fatalf("accepted %q", version)
+		}
+	}
+	cfg.BridgePackageVersion = "1.14.3"
+	if _, err := RenderExecutionCreateCloudInit(&cfg); err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("execution host accepted remote approvals: %v", err)
+	}
+	cfg.PackagesPreInstalled = false
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("accepted an image without the managed provisioning helper")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil || strings.Contains(string(data), "Approvals") {
+		t.Fatal("remote approval opt-ins must stay out of restore settings")
+	}
+}
+
+func TestRenderCloudInitClaudeWorkspaceTrust(t *testing.T) {
+	const command = "sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1"
+	for _, version := range []string{"", "1.14.1"} {
+		out, err := RenderCloudInit(&BootstrapConfig{PackagesPreInstalled: true, BridgePackageVersion: version})
+		if err != nil || strings.Contains(out, "trust-claude-workspace") {
+			t.Fatalf("default bootstrap with version %q must leave Claude trust alone: %v", version, err)
+		}
+	}
+	for _, version := range []string{"", "1.14.2", "1.15.0", "2.0.0"} {
+		out, err := RenderCloudInit(&BootstrapConfig{
+			DesktopID: "d-trust", Repos: []string{"github.com/acme/app"}, TrustClaudeWorkspace: true,
+			PackagesPreInstalled: version != "", BridgePackageVersion: version,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
+		owner := strings.Index(out, "chown ubuntu:ubuntu /workspace")
+		seed := strings.Index(out, "config['hasCompletedOnboarding'] = True")
+		trust := strings.Index(out, command)
+		clone := strings.Index(out, "# --- clone repositories ---")
+		start := strings.Index(out, "systemctl --user start bridgectl")
+		if guard < 0 || guard >= owner || owner >= seed || seed >= trust || trust >= clone || clone >= start || strings.Count(out, command) != 1 {
+			t.Fatalf("unsafe Claude provisioning order for version %q", version)
+		}
+	}
+}
+
+func TestClaudeWorkspaceTrustRefusesUnsafeBootstrap(t *testing.T) {
+	for _, cfg := range []BootstrapConfig{
+		{WorkspacePath: "/home/ubuntu"}, {WorkspaceMode: "efs"}, {WorkspaceName: "retained"},
+		{EFSFileSystemID: "fs-123"}, {EFSAccessPointID: "fsap-123"},
+		{BridgePackageVersion: "1.14.1"}, {BridgePackageVersion: "1.13.20"},
+		{BridgePackageVersion: "1.14.2~rc1"}, {BridgePackageVersion: "1.14"},
+	} {
+		cfg.TrustClaudeWorkspace = true
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Errorf("accepted unsafe trust request: %+v", cfg)
+		}
+	}
+	_, err := RenderExecutionCreateCloudInit(&BootstrapConfig{
+		TrustClaudeWorkspace: true, BridgeEnrollmentSecretPath: "/bridge", BridgePackageVersion: "1.14.2",
+		NoDNS: true, PackagesPreInstalled: true, AWSRegion: "us-east-1", GitHubOwner: "acme",
+	})
+	if err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("execution bootstrap did not reject Claude trust: %v", err)
+	}
+}
+
+func TestClaudeWorkspaceTrustStopsOnFailure(t *testing.T) {
+	out, err := RenderCloudInit(&BootstrapConfig{TrustClaudeWorkspace: true, BridgePackageVersion: "1.14.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RunCmd []any `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, entry := range doc.RunCmd {
+		if block, ok := entry.(string); ok && strings.Contains(block, "provider trust-claude-workspace") {
+			script = block
+		}
+	}
+	if script == "" {
+		t.Fatal("missing Claude trust command")
+	}
+	const stubs = `
+dpkg-query() { echo "$VERSION"; }
+sudo() {
+  case "$4" in
+    /usr/bin/find) printf %s "$ENTRY" ;;
+    /usr/bin/bridgectl) echo called; return "$RESULT" ;;
+    *) exit 2 ;;
+  esac
+}
+`
+	for _, tc := range []struct {
+		version, entry, result, want string
+		success                      bool
+	}{
+		{"1.14.2", "", "0", "called\nready\n", true},
+		{"1.14.1", "", "0", "", false},
+		{"1.14.2", "x", "0", "", false},
+		{"1.14.2", "", "1", "called\n", false},
+	} {
+		cmd := exec.Command("bash", "-c", stubs+script+"\necho ready\n")
+		cmd.Env = []string{"VERSION=" + tc.version, "ENTRY=" + tc.entry, "RESULT=" + tc.result}
+		output, err := cmd.Output()
+		if (err == nil) != tc.success || string(output) != tc.want {
+			t.Fatalf("trust step %+v: output %q, error %v", tc, output, err)
 		}
 	}
 }

@@ -70,6 +70,8 @@ class PromoteAMITest(unittest.TestCase):
                             "DesktopWebVersion": VERSION,
                             "BridgeVersion": "v1.13.2",
                             "ec2:SharedTag/BridgeVersion": "v1.13.2",
+                            "ManagedProviderHelperSHA256": "a" * 64,
+                            "ec2:SharedTag/ManagedProviderHelperSHA256": "a" * 64,
                             "ec2:SharedTag/HibernationVerified": "false",
                         }.items()
                     ],
@@ -175,6 +177,17 @@ class PromoteAMITest(unittest.TestCase):
 
     def test_rejects_blocked_public_sharing(self):
         self.sharing_state = "block-new-sharing"
+        self.assertNotEqual(self.run_gate("--apply").returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_rejects_missing_or_mismatched_shared_helper_digest(self):
+        tags = self.image["Images"][0]["Tags"]
+        for tag in tags:
+            if tag["Key"] == "ec2:SharedTag/ManagedProviderHelperSHA256":
+                tag["Value"] = "b" * 64
+        self.assertNotEqual(self.run_gate("--apply").returncode, 0)
+        self.assertFalse(self.marker.exists())
+        tags[:] = [tag for tag in tags if tag["Key"] != "ec2:SharedTag/ManagedProviderHelperSHA256"]
         self.assertNotEqual(self.run_gate("--apply").returncode, 0)
         self.assertFalse(self.marker.exists())
 
