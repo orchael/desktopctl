@@ -792,6 +792,100 @@ func TestBridgectlReleasePin(t *testing.T) {
 	}
 }
 
+func TestRemoteApprovalProvisioning(t *testing.T) {
+	const codex = "BRIDGECTL_VERIFIED_CODEX_APPROVALS"
+	const claude = "BRIDGECTL_CLAUDE_EXACT_APPROVALS"
+	const experimental = "BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS"
+	for _, tc := range []struct {
+		codex, claude bool
+		args          string
+	}{
+		{false, false, ""},
+		{true, false, " --codex"},
+		{false, true, " --claude"},
+		{true, true, " --codex --claude"},
+	} {
+		cfg := &BootstrapConfig{
+			DesktopID: "d-review", PackagesPreInstalled: true, BridgePackageVersion: "1.14.3",
+			VerifiedCodexApprovals: tc.codex, ClaudeExactApprovals: tc.claude,
+			BridgeEnrollmentSecretPath: "/bridge",
+		}
+		out, err := RenderCloudInit(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]bool{codex: tc.codex, claude: tc.claude, experimental: false} {
+			if strings.Contains(out, "Environment="+key+"=1") != want || strings.Contains(out, "UnsetEnvironment="+key) == want {
+				t.Fatalf("unexpected %s policy for %+v", key, tc)
+			}
+		}
+		install := strings.Index(out, `/usr/bin/python3 -I "$helper" --install-codex || exit 1`)
+		if (install >= 0) != tc.codex || strings.Contains(out, "desktopctl-verified-approvals") != cfg.RemoteApprovals() {
+			t.Fatalf("unexpected provider installation for %+v", tc)
+		}
+		if !cfg.RemoteApprovals() {
+			continue
+		}
+		check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper"`+tc.args+" || exit 1")
+		unit := strings.Index(out, "zzz-approvals.conf")
+		start := strings.Index(out, "systemctl --user start bridgectl")
+		active := strings.Index(out, "systemctl --user is-active --quiet bridgectl")
+		enroll := strings.Index(out, "# --- enroll this desktop in Bridge")
+		if !(install < check && check < unit && unit < start && start < active && active < enroll) {
+			t.Fatalf("incorrect daemon approval sequence for %+v", tc)
+		}
+		var doc struct {
+			RunCmd []any `yaml:"runcmd"`
+		}
+		if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range doc.RunCmd {
+			block, ok := entry.(string)
+			if !ok || !(strings.Contains(block, "desktopctl-verified-approvals") || strings.Contains(block, "zzz-approvals.conf")) {
+				continue
+			}
+			cmd := exec.Command("sh", "-n")
+			cmd.Stdin = strings.NewReader(block)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("approval bootstrap syntax: %s (%v)", output, err)
+			}
+		}
+	}
+}
+
+func TestRemoteApprovalsRejectUnsupportedImagesAndExecution(t *testing.T) {
+	cfg := BootstrapConfig{
+		VerifiedCodexApprovals: true, ClaudeExactApprovals: true, PackagesPreInstalled: true,
+		BridgeEnrollmentSecretPath: "/bridge", NoDNS: true, AWSRegion: "us-east-1", GitHubOwner: "acme",
+	}
+	for _, version := range []string{"1.14.2", "1.14.3~rc1", "1.13.99"} {
+		cfg.BridgePackageVersion = version
+		if _, err := RenderCloudInit(&cfg); err == nil {
+			t.Fatalf("accepted %q", version)
+		}
+	}
+	cfg.BridgePackageVersion = "1.14.3"
+	if _, err := RenderExecutionCreateCloudInit(&cfg); err == nil || !strings.Contains(err.Error(), "unsafe execution CREATE") {
+		t.Fatalf("execution host accepted remote approvals: %v", err)
+	}
+	cfg.PackagesPreInstalled = false
+	if _, err := RenderCloudInit(&cfg); err == nil {
+		t.Fatal("accepted an image without the managed provisioning helper")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil || strings.Contains(string(data), "Approvals") {
+		t.Fatal("remote approval opt-ins must stay out of restore settings")
+	}
+}
+
+func TestVerifiedApprovalHelper(t *testing.T) {
+	cmd := exec.Command("python3", "-B", "-m", "unittest", "verified_approvals_test")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("approval helper: %s (%v)", output, err)
+	}
+}
+
 func TestRenderCloudInitClaudeWorkspaceTrust(t *testing.T) {
 	const command = "sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1"
 	for _, version := range []string{"", "1.14.1"} {

@@ -464,6 +464,14 @@ func TestCreateCmd_npmGitHubScopeFlagsRegistered(t *testing.T) {
 	}
 }
 
+func TestCreateRemoteApprovalsRequireOperatorOptIn(t *testing.T) {
+	for _, name := range []string{"verified-codex-approvals", "claude-exact-approvals"} {
+		if flag := createCmd.Flags().Lookup(name); flag == nil || flag.DefValue != "false" {
+			t.Fatalf("%s must default off", name)
+		}
+	}
+}
+
 func TestCreateCmd_workspaceFlagsRegistered(t *testing.T) {
 	if flag := createCmd.Flags().Lookup("name"); flag == nil {
 		t.Fatal("name flag not registered")

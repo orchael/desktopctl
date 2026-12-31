@@ -50,6 +50,8 @@ type BootstrapConfig struct {
 	WorkspaceMode              string
 	WorkspaceName              string
 	TrustClaudeWorkspace       bool `json:",omitempty"`
+	VerifiedCodexApprovals     bool `json:"-"`
+	ClaudeExactApprovals       bool `json:"-"`
 	EFSFileSystemID            string
 	EFSAccessPointID           string
 	BridgePort                 int
@@ -86,6 +88,12 @@ type BootstrapConfig struct {
 	// Requires the Android SDK to be pre-installed in the AMI (ANDROID_HOME=/opt/android-sdk).
 	// Empty means no AVDs are created.
 	AVDs []config.AVDConfig
+}
+
+// RemoteApprovals reports explicit create-time choices. Restore and execution
+// hosts do not inherit remote decision authority from serialized settings.
+func (cfg *BootstrapConfig) RemoteApprovals() bool {
+	return cfg.VerifiedCodexApprovals || cfg.ClaudeExactApprovals
 }
 
 type StepCAClient struct {
@@ -1179,6 +1187,20 @@ runcmd:
     sudo -H -u ubuntu /usr/bin/bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace || exit 1
 {{- end}}
 
+{{- if .RemoteApprovals}}
+  # --- opt-in one-time review, separate from onboarding and enrollment ---
+  - |
+    if [ "$(dpkg-query -W -f='${Version}' bridgectl)" != "{{ .BridgePackageVersion }}" ]; then
+      echo "ERROR: unexpected bridgectl package for remote approvals" >&2
+      exit 1
+    fi
+    helper=/usr/local/bin/desktopctl-verified-approvals
+{{- if .VerifiedCodexApprovals}}
+    /usr/bin/python3 -I "$helper" --install-codex || exit 1
+{{- end}}
+    sudo -H -u ubuntu /usr/bin/python3 -I "$helper"{{ if .VerifiedCodexApprovals }} --codex{{ end }}{{ if .ClaudeExactApprovals }} --claude{{ end }} || exit 1
+{{- end}}
+
   # --- clone repositories ---
 {{ range .Repos }}
   - |
@@ -1285,6 +1307,22 @@ runcmd:
     chmod 600 /home/ubuntu/.config/bridgectl/config.yaml
 {{- end}}
 
+    # Apply only to the desktop daemon. Secret imports cannot enable disabled gates.
+    sudo -H -u ubuntu /usr/bin/tee /home/ubuntu/.config/systemd/user/bridgectl.service.d/zzz-approvals.conf >/dev/null <<'UNIT' || exit 1
+    [Service]
+    UnsetEnvironment=BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS
+{{- if .VerifiedCodexApprovals}}
+    Environment=BRIDGECTL_VERIFIED_CODEX_APPROVALS=1
+{{- else}}
+    UnsetEnvironment=BRIDGECTL_VERIFIED_CODEX_APPROVALS
+{{- end}}
+{{- if .ClaudeExactApprovals}}
+    Environment=BRIDGECTL_CLAUDE_EXACT_APPROVALS=1
+{{- else}}
+    UnsetEnvironment=BRIDGECTL_CLAUDE_EXACT_APPROVALS
+{{- end}}
+    UNIT
+
     # Ensure linger is enabled (may not persist to cloud-init phase from AMI)
     loginctl enable-linger ubuntu 2>/dev/null || true
 
@@ -1298,10 +1336,20 @@ runcmd:
     systemctl start user@${UBUNTU_UID}.service 2>/dev/null || true
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user disable --now bridge.service 2>/dev/null || true
     ln -sfn /dev/null /home/ubuntu/.config/systemd/user/bridge.service
+{{- if .RemoteApprovals}}
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl
+    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user is-active --quiet bridgectl
+{{- else}}
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user daemon-reload || echo "WARNING: daemon-reload failed; user bus may not be ready yet"
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user enable bridgectl || echo "WARNING: bridgectl enable failed; it will be enabled at next login"
     sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${UBUNTU_UID} systemctl --user start bridgectl || echo "WARNING: bridgectl user service failed to start; it will start at next login"
+{{- end}}
     )
+{{- if .RemoteApprovals}}
+    [ "$?" -eq 0 ] || exit 1
+{{- end}}
   - desktopctl-ts "services_started"
 
 {{- if .BridgeEnrollmentSecretPath}}
@@ -1508,14 +1556,14 @@ runcmd:
 final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 `
 
-// Only stable, numeric bridgectl package releases provide a known trust command.
-func supportsClaudeWorkspaceTrust(version string) bool {
+// Use only stable, numeric releases for features added in the 1.14 series.
+func supportsBridgePatch(version string, minimumPatch int) bool {
 	var major, minor, patch int
 	if _, err := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch); err != nil ||
 		fmt.Sprintf("%d.%d.%d", major, minor, patch) != version || minor < 0 || patch < 0 {
 		return false
 	}
-	return major > 1 || major == 1 && (minor > 14 || minor == 14 && patch >= 2)
+	return major > 1 || major == 1 && (minor > 14 || minor == 14 && patch >= minimumPatch)
 }
 
 // RenderCloudInit renders the cloud-init user-data for the given config.
@@ -1624,12 +1672,15 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	if cfg.BridgePackageVersion != "" {
 		bridgePackageVersion = cfg.BridgePackageVersion
 	}
+	if cfg.RemoteApprovals() && (!cfg.PackagesPreInstalled || !supportsBridgePatch(bridgePackageVersion, 3)) {
+		return "", errors.New("remote approvals require a managed AMI with stable bridgectl 1.14.3 or newer")
+	}
 	if cfg.TrustClaudeWorkspace {
 		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
 			cfg.EFSFileSystemID != "" || cfg.EFSAccessPointID != "" {
 			return "", errors.New("provisioning Claude trust requires a fresh local /workspace")
 		}
-		if !supportsClaudeWorkspaceTrust(bridgePackageVersion) {
+		if !supportsBridgePatch(bridgePackageVersion, 2) {
 			return "", errors.New("provisioning Claude trust requires a stable bridgectl release 1.14.2 or newer")
 		}
 	}

@@ -1,0 +1,97 @@
+"""Offline tests. No live downloads, credentials or user service."""
+
+import hashlib
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+import verified_approvals as policy
+
+
+class ProvisioningTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "config.yaml"
+        self.config = {
+            "providers": {
+                "codex": {"binary": "/usr/bin/node", "args": [policy.NODE_SCRIPT],
+                          "required_env": ["OPENAI_API_KEY"]},
+                "claude": {"binary": policy.CLAUDE, "args": []},
+            },
+            "allowed_paths": ["/workspace"],
+            "persistence": {"db_path": "/home/ubuntu/.config/bridgectl/sessions.db"},
+        }
+        self.write_config()
+
+    def write_config(self):
+        self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        self.path.chmod(0o600)
+        return self.path.read_bytes()
+
+    @patch.object(policy, "check_codex")
+    def test_codex_only_preserves_other_settings_and_is_idempotent(self, check):
+        policy.configure(self.path, True, False)
+        self.config["providers"]["codex"].update(binary=str(policy.CODEX), args=[])
+        self.assertEqual(yaml.safe_load(self.path.read_text()), self.config)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        before = self.path.stat().st_ino
+        policy.configure(self.path, True, False)
+        self.assertEqual(before, self.path.stat().st_ino)
+        self.assertEqual(check.call_count, 2)
+
+    @patch.object(policy, "check_claude")
+    def test_claude_only_does_not_replace_codex(self, check):
+        before = self.path.read_bytes()
+        policy.configure(self.path, False, True)
+        check.assert_called_once_with()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    @patch.object(policy, "check_codex")
+    def test_custom_launcher_or_policy_left_untouched(self, _check):
+        stock = self.config["providers"]["codex"]
+        for key, value in [
+            ("args", [policy.NODE_SCRIPT, "--sandbox", "read-only"]),
+            ("transport", "stdio"), ("permission_preset", "review"),
+            ("binary", "/usr/local/bin/custom"), ("fallbacks", ["alias"]),
+        ]:
+            with self.subTest(key=key):
+                self.config["providers"]["codex"] = {**stock, key: value}
+                before = self.write_config()
+                with self.assertRaises(ValueError):
+                    policy.configure(self.path, True, False)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_missing_store_and_untrusted_config_fail_closed(self):
+        self.config["persistence"]["db_path"] = ""
+        before = self.write_config()
+        with self.assertRaises(ValueError):
+            policy.configure(self.path, True, True)
+        self.path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            policy.configure(self.path, True, True)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_download_hash_is_for_uncompressed_executable(self):
+        self.assertIn("/rust-v0.174.0/codex-x86_64-unknown-linux-musl.tar.gz", policy.URL)
+        with self.assertRaises(ValueError):
+            policy.verify_digest(self.path)
+        with patch.object(policy, "CODEX_SHA", hashlib.sha256(self.path.read_bytes()).hexdigest()):
+            policy.verify_digest(self.path)
+
+    @patch.object(policy.subprocess, "run")
+    def test_claude_version_floor(self, run):
+        run.return_value.stdout = "2.1.294 (Claude Code)\n"
+        with self.assertRaises(ValueError):
+            policy.check_claude()
+        run.return_value.stdout = "2.1.332 (Claude Code)\n"
+        policy.check_claude()
+
+    @patch.object(policy.platform, "machine", return_value="aarch64")
+    def test_rejects_unsupported_architecture(self, _machine):
+        with self.assertRaises(ValueError):
+            policy.install_codex()

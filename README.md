@@ -331,6 +331,49 @@ checks. This writes one Claude project entry. It leaves workspace permissions,
 Bridge project approvals, and tool permissions unchanged. Configure Bridge
 machine enrollment separately as described above.
 
+### Optional remote command review
+
+These operator flags require an updated CLI and a standard managed AMI built
+with the approval provisioning helper and stable bridgectl 1.14.3 or newer.
+The default image pin stays at 1.14.2 until that release is available. After
+publication, build the image with `-var 'bridgectl_version=v1.14.3'` and
+select the resulting AMI. Run the normal AMI smoke tests before promotion.
+
+```bash
+desktopctl create --ami "$AMI_ID" --github-owner myorg \
+  --verified-codex-approvals --claude-exact-approvals
+```
+
+Pass either flag separately to limit review to that provider. Both default
+off. Only CLI creation accepts these flags. The console, restored desktops
+and isolated execution hosts do not inherit them. EFS storage does not grant
+folder trust. Add `--trust-claude-workspace` only under the conditions above.
+
+- Codex requires Linux amd64 and kernel support for `SO_PEERPIDFD`. Bootstrap
+  downloads the official [Codex 0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
+  over HTTPS and verifies the uncompressed executable against bridgectl's
+  SHA-256 pin. It replaces only the stock Codex launcher in the Ubuntu user's
+  Bridge config. The normal 0.175.0 package stays installed. Custom launchers,
+  permission presets other than inherit, and provider fallbacks fail closed.
+- Claude requires the interactive hook provider and Claude Code 2.1.295 or
+  newer. An existing `BRIDGECTL_CLAUDE_REMOTE_APPROVAL=0` still disables remote
+  review. The SDK does not offer exact Bash approval.
+
+The user service drop-in `zzz-approvals.conf` sets
+`BRIDGECTL_VERIFIED_CODEX_APPROVALS=1` and/or
+`BRIDGECTL_CLAUDE_EXACT_APPROVALS=1` only for selected providers. It removes
+the development-only experimental flag and any disabled gates. Keep these
+settings out of credential secrets. The service reads
+`persistence.db_path` from `~/.config/bridgectl/config.yaml` and requires
+`/home/ubuntu/.config/bridgectl/sessions.db`. Bridge service-account enrollment
+happens after startup and grants no command approval.
+
+Check the session's advertised capabilities, then inspect the exact pending
+request. Only approve or reject an eligible, complete, unredacted request after
+reviewing command, directory and scope. An empty decision list requires local
+review. Neither flag changes sandbox settings, saves a decision, or approves
+any command automatically.
+
 ### Noninteractive setup
 
 `setup --non-interactive` takes values from command flags, environment

@@ -66,6 +66,8 @@ var (
 	createWorkspaceMode          string
 	createWorkspaceName          string
 	createTrustClaudeWorkspace   bool
+	createVerifiedCodexApprovals bool
+	createClaudeExactApprovals   bool
 	createEnv                    string
 	createAMI                    string
 	createBridgePackageVersion   string
@@ -123,6 +125,8 @@ func init() {
 	createCmd.Flags().StringVar(&createBridgeEnrollmentSecret, "bridge-enrollment-secret", "", "AWS Secrets Manager path for one-time bridgectl Bridge enrollment (overrides agent.bridge_enrollment_secret; empty disables)")
 	createCmd.Flags().BoolVar(&createPreview, "preview", false, "preview infrastructure changes without applying")
 	createCmd.Flags().StringVar(&createWorkspaceMode, "workspace-mode", workspaceModeLocal, "workspace storage mode (local|efs)")
+	createCmd.Flags().BoolVar(&createVerifiedCodexApprovals, "verified-codex-approvals", false, "enable remote one-time review of eligible commands from verified Codex 0.174.0 on a managed amd64 AMI")
+	createCmd.Flags().BoolVar(&createClaudeExactApprovals, "claude-exact-approvals", false, "enable exact one-time remote Bash review for interactive Claude on a managed AMI")
 	createCmd.Flags().BoolVar(&createTrustClaudeWorkspace, "trust-claude-workspace", false, "trust all writers to the empty local /workspace for Claude Code before cloning repositories (requires bridgectl 1.14.2+)")
 	createCmd.Flags().StringVar(&createWorkspaceName, "workspace-name", "", "existing retained EFS workspace to mount at /workspace")
 	createCmd.Flags().StringVar(&createEnv, "env", "", "environment (prod|dev), overrides config")
@@ -158,6 +162,9 @@ func init() {
 }
 
 func runCreate(cmd *cobra.Command, args []string) error {
+	if (createVerifiedCodexApprovals || createClaudeExactApprovals) && (createBootstrapProfile != "standard" || createBootstrapPackages) {
+		return errors.New("remote approvals require a standard pre-baked managed AMI")
+	}
 	if createTrustClaudeWorkspace && (createBootstrapProfile != "standard" || strings.TrimSpace(createWorkspaceMode) != workspaceModeLocal) {
 		return errors.New("--trust-claude-workspace requires a standard desktop with a local workspace")
 	}
@@ -804,6 +811,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		Repos:                      req.Repos,
 		WorkspacePath:              "/workspace",
 		TrustClaudeWorkspace:       createTrustClaudeWorkspace,
+		VerifiedCodexApprovals:     createVerifiedCodexApprovals,
+		ClaudeExactApprovals:       createClaudeExactApprovals,
 		BridgePort:                 cfg.Agent.BridgePort,
 		BridgeEnrollmentSecretPath: bridgeEnrollmentSecret,
 		DesktopProfile:             desktopProfile,
@@ -1104,6 +1113,9 @@ func runCreate(cmd *cobra.Command, args []string) error {
 
 	var profileRunner profileBootstrapRunner
 	readinessReason := createReadinessReason(desktopProfile, createBootstrapPackages, bridgeEnrollmentSecret, createTrustClaudeWorkspace, createDeferReadiness)
+	if readinessReason == "" && !createDeferReadiness && bootCfg.RemoteApprovals() {
+		readinessReason = "remote-approvals"
+	}
 	if readinessReason != "" {
 		awsCfg, err := awsx.LoadConfig(ctx, cfg.AWS.Region, cfg.AWS.Profile)
 		if err != nil {

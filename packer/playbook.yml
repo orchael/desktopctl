@@ -1506,6 +1506,14 @@
         group: ubuntu
         mode: "0700"
 
+    - name: Install opt-in Bridge approval provisioning helper
+      ansible.builtin.copy:
+        src: ../internal/provision/verified_approvals.py
+        dest: /usr/local/bin/desktopctl-verified-approvals
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Install shared Codex home config updater
       ansible.builtin.copy:
         src: ../internal/provision/codex_home_config.py
