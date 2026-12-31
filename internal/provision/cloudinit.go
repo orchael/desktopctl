@@ -18,6 +18,9 @@ var codexHomeConfigScript string
 //go:embed pilot_mcp_setup.py
 var pilotMCPSetupScript string
 
+//go:embed bridge_mcp_setup.py
+var bridgeMCPSetupScript string
+
 //go:embed pilot_display_detect.sh
 var pilotDisplayDetectScript string
 
@@ -71,6 +74,7 @@ type BootstrapConfig struct {
 	StepCAClients              []StepCAClient
 	AWSRegion                  string
 	Environment                string
+	BridgeMCPEnvironment       string // optional dev|prod override for the user-level Bridge MCP endpoint
 	PackagesPreInstalled       bool
 	NoDNS                      bool
 	SSHPublicKey               string // ed25519/RSA public key injected into ubuntu's authorized_keys
@@ -1142,6 +1146,18 @@ runcmd:
     sudo -H -u ubuntu /usr/local/bin/desktopctl-pilot-mcp-setup --home /home/ubuntu --status || exit 1
     ) || exit 1
 
+  # --- register public Bridge MCP in Claude and both Codex homes ---
+  - |
+    (
+    set -e
+    cat >/usr/local/bin/desktopctl-bridge-mcp-setup <<'PY' || exit 1
+{{ indent 4 .BridgeMCPSetupScript }}
+    PY
+    chmod 0755 /usr/local/bin/desktopctl-bridge-mcp-setup || exit 1
+    sudo -H -u ubuntu env PATH=/opt/bridgectl/node_modules/.bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/desktopctl-bridge-mcp-setup --home /home/ubuntu --environment {{ .BridgeMCPEnvironment }} || exit 1
+    sudo -H -u ubuntu /usr/local/bin/desktopctl-bridge-mcp-setup --home /home/ubuntu --environment {{ .BridgeMCPEnvironment }} --status || exit 1
+    ) || exit 1
+
   # --- describe the installed runner to both agent providers ---
   - |
     (
@@ -1580,6 +1596,8 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfilePath       string
 		CodexHomeConfigScript    string
 		PilotMCPSetupScript      string
+		BridgeMCPSetupScript     string
+		BridgeMCPEnvironment     string
 		PilotDisplayDetectScript string
 		RunnerAgentContextScript string
 		BridgeEnrollScript       string
@@ -1588,6 +1606,16 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
 	if cfg.BridgePackageVersion != "" {
 		bridgePackageVersion = cfg.BridgePackageVersion
+	}
+	bridgeMCPEnvironment := cfg.BridgeMCPEnvironment
+	if bridgeMCPEnvironment == "" {
+		bridgeMCPEnvironment = "dev"
+		if cfg.Environment == "prod" {
+			bridgeMCPEnvironment = "prod"
+		}
+	}
+	if bridgeMCPEnvironment != "dev" && bridgeMCPEnvironment != "prod" {
+		return "", errors.New("Bridge MCP environment must be dev or prod")
 	}
 	data := templateData{
 		BootstrapConfig:          cfg,
@@ -1600,6 +1628,8 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		DesktopProfilePath:       desktopProfile.Path,
 		CodexHomeConfigScript:    codexHomeConfigScript,
 		PilotMCPSetupScript:      pilotMCPSetupScript,
+		BridgeMCPSetupScript:     bridgeMCPSetupScript,
+		BridgeMCPEnvironment:     bridgeMCPEnvironment,
 		PilotDisplayDetectScript: pilotDisplayDetectScript,
 		RunnerAgentContextScript: runnerAgentContextScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
