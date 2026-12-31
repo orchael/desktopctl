@@ -26,6 +26,9 @@ func init() {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, syscall.SIGINT)
 			defer stop()
+			if err := executionworkspace.ProbeBrokerCgroup(); err != nil {
+				return err
+			}
 			authority, err := executionworkspace.ReadHostAuthority("/etc/desktopctl/execution-authority.json")
 			if err != nil {
 				return err
