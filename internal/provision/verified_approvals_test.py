@@ -178,6 +178,9 @@ class ProvisioningTest(unittest.TestCase):
             self.write_config()
             with self.assertRaises(ValueError):
                 policy.check_configured_codex()
+        with patch.object(policy, "CONFIG", self.path.parent / "missing"):
+            with self.assertRaises(ValueError):
+                policy.check_configured_codex(self.path)
 
     @patch.object(policy.subprocess, "run")
     def test_claude_version_floor(self, run):

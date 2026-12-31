@@ -118,19 +118,20 @@ PY
 )
 printf 'Local smoke desktop name: %s\n' "$local_name"
 bin/desktopctl --config "$candidate_config" --profile marka create \
-  --env dev --name "$local_name" --workspace-mode local \
+  --env dev --name "$local_name" --github-owner orchael --workspace-mode local \
   --repo github.com/orchael/desktopctl --instance-type m7i.large \
   --ami AMI_ID --json > "$local_result"
 local_id=$(jq -r .desktop_id "$local_result")
+ssh_target=$(jq -er .ssh_target "$local_result")
 instance_id=$(bin/desktopctl --config "$candidate_config" --profile marka \
   status "$local_id" --json | jq -r .instance_id)
 if ssh -i "$ssh_key" -o HostKeyAlias="$instance_id" \
      -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
-     "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+     "$ssh_target" 'python3 - /workspace/desktopctl' \
      < tests/e2e/remote_managed_local.py && \
    ssh -i "$ssh_key" -o HostKeyAlias="$instance_id" \
      -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
-     "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+     "$ssh_target" 'python3 - /workspace/desktopctl' \
      < tests/e2e/remote_daily.py; then
   bin/desktopctl --config "$candidate_config" --profile marka terminate "$local_id"
 else

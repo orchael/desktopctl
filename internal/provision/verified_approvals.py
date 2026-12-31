@@ -102,8 +102,8 @@ def check_codex():
     check_artifact(HOST, HOST_SHA)
 
 
-def check_configured_codex():
-    config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+def check_configured_codex(path=None):
+    config = yaml.safe_load((path or CONFIG).read_text(encoding="utf-8"))
     binary = config["providers"]["codex"]["binary"]
     if binary == str(CODEX):
         check_codex()
@@ -203,17 +203,17 @@ def configure(path, codex, claude, edits=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--install-codex", action="store_true")
-    parser.add_argument("--check-codex", action="store_true")
+    parser.add_argument("--check-codex", nargs="?", const=str(CONFIG))
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--claude", action="store_true")
     parser.add_argument("--workspace-edits", action="store_true")
     args = parser.parse_args()
     selected = args.codex or args.claude or args.workspace_edits
-    if args.install_codex and not args.check_codex and os.geteuid() == 0 and not selected:
+    if args.install_codex and args.check_codex is None and os.geteuid() == 0 and not selected:
         install_codex()
-    elif args.check_codex and not args.install_codex and os.geteuid() == 0 and not selected:
-        check_configured_codex()
-    elif not args.install_codex and not args.check_codex and os.geteuid() != 0 and selected:
+    elif args.check_codex is not None and not args.install_codex and os.geteuid() == 0 and not selected:
+        check_configured_codex(Path(args.check_codex))
+    elif not args.install_codex and args.check_codex is None and os.geteuid() != 0 and selected:
         configure(CONFIG, args.codex, args.claude, args.workspace_edits)
     else:
         parser.error("invalid provisioning mode or account")
