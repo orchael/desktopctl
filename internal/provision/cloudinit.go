@@ -1615,7 +1615,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		}
 	}
 	if bridgeMCPEnvironment != "dev" && bridgeMCPEnvironment != "prod" {
-		return "", errors.New("Bridge MCP environment must be dev or prod")
+		return "", errors.New("bridge MCP environment must be dev or prod")
 	}
 	data := templateData{
 		BootstrapConfig:          cfg,

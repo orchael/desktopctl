@@ -26,16 +26,16 @@ func TestBridgeMCPSetupPreservesConfigAndIsIdempotent(t *testing.T) {
 	if err := os.WriteFile(claudePath, []byte(`{"hasCompletedOnboarding":true,"mcpServers":{"pilot":{"command":"pilot"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"--status"}, {}, {}, {"--status"}} {
+	for index, args := range [][]string{{"--status"}, {}, {}, {"--status"}} {
 		commandArgs := append([]string{"bridge_mcp_setup.py", "--home", home, "--environment", "prod"}, args...)
 		out, err := exec.Command("python3", commandArgs...).CombinedOutput()
-		if len(args) > 0 && args[0] == "--status" && !strings.Contains(string(out), "configured in both") {
+		if index == 0 {
 			if err == nil || !strings.Contains(string(out), "not configured") {
 				t.Fatalf("missing registration should fail status: %v: %s", err, out)
 			}
 			continue
 		}
-		if err != nil {
+		if err != nil || !strings.Contains(string(out), "configured in both") {
 			t.Fatalf("setup %v: %v: %s", args, err, out)
 		}
 	}
@@ -65,6 +65,41 @@ func TestBridgeMCPSetupPreservesConfigAndIsIdempotent(t *testing.T) {
 	bridge := servers["orchael-bridge"].(map[string]any)
 	if config["hasCompletedOnboarding"] != true || servers["pilot"] == nil || bridge["type"] != "http" || bridge["url"] != "https://bridge.orchael.com/mcp" {
 		t.Fatalf("Claude config lost settings or has wrong endpoint: %s", data)
+	}
+}
+
+func TestBridgeMCPSetupRejectsConcurrentClaudeConfigChange(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"pilot":{"command":"pilot"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code := `
+import pathlib
+import sys
+from unittest.mock import patch
+import bridge_mcp_setup as setup
+
+path = pathlib.Path(sys.argv[1])
+original_mkstemp = setup.tempfile.mkstemp
+def concurrent_write(*args, **kwargs):
+    path.write_text('{"concurrent":true}', encoding="utf-8")
+    return original_mkstemp(*args, **kwargs)
+with patch.object(setup.tempfile, "mkstemp", side_effect=concurrent_write):
+    try:
+        setup.claude_config(path, setup.URLS["prod"], False)
+    except ValueError as error:
+        assert "changed during setup" in str(error)
+    else:
+        raise AssertionError("concurrent update was overwritten")
+`
+	out, err := exec.Command("python3", "-c", code, path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("concurrent setup: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != `{"concurrent":true}` {
+		t.Fatalf("concurrent update lost: %v: %s", err, data)
 	}
 }
 

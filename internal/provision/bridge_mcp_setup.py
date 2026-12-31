@@ -86,7 +86,8 @@ def codex_config(path: pathlib.Path, url: str, status: bool) -> bool:
 
 def claude_config(path: pathlib.Path, url: str, status: bool) -> bool:
     safe_path(path)
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    original_text = path.read_text(encoding="utf-8") if path.exists() else None
+    data = json.loads(original_text) if original_text is not None else {}
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a JSON object")
     servers = data.setdefault("mcpServers", {})
@@ -108,6 +109,8 @@ def claude_config(path: pathlib.Path, url: str, status: bool) -> bool:
             json.dump(data, output, indent=2, ensure_ascii=False)
             output.write("\n")
         os.chmod(temporary, 0o600)
+        if (path.read_text(encoding="utf-8") if path.exists() else None) != original_text:
+            raise ValueError(f"Claude configuration changed during setup: {path}")
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
