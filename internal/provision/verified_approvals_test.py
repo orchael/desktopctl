@@ -1,6 +1,8 @@
 """Offline tests. No live downloads, credentials or user service."""
 
 import hashlib
+import contextlib
+import io
 from pathlib import Path
 import stat
 import tempfile
@@ -181,6 +183,18 @@ class ProvisioningTest(unittest.TestCase):
         with patch.object(policy, "CONFIG", self.path.parent / "missing"):
             with self.assertRaises(ValueError):
                 policy.check_configured_codex(self.path)
+
+    @patch.object(policy, "check_configured_codex")
+    def test_health_check_is_read_only_for_desktop_user(self, check):
+        with patch.object(policy.sys, "argv", ["verified_approvals", "--check-codex", str(self.path)]), \
+             patch.object(policy.os, "geteuid", return_value=1000):
+            policy.main()
+        check.assert_called_once_with(self.path)
+        with patch.object(policy.sys, "argv", ["verified_approvals", "--install-codex"]), \
+             patch.object(policy.os, "geteuid", return_value=1000), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(SystemExit):
+            policy.main()
 
     @patch.object(policy.subprocess, "run")
     def test_claude_version_floor(self, run):

@@ -211,7 +211,7 @@ def main():
     selected = args.codex or args.claude or args.workspace_edits
     if args.install_codex and args.check_codex is None and os.geteuid() == 0 and not selected:
         install_codex()
-    elif args.check_codex is not None and not args.install_codex and os.geteuid() == 0 and not selected:
+    elif args.check_codex is not None and not args.install_codex and not selected:
         check_configured_codex(Path(args.check_codex))
     elif not args.install_codex and args.check_codex is None and os.geteuid() != 0 and selected:
         configure(CONFIG, args.codex, args.claude, args.workspace_edits)
