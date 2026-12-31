@@ -182,7 +182,8 @@ def provider_session(provider, workspace):
         args = [binary, *configured_args, "--print", prompt]
     result = subprocess.run(args, cwd=workspace, env=env, capture_output=True,
                             timeout=90, check=False)
-    if result.returncode or result.stdout.decode(errors="replace").strip() != marker:
+    if (result.returncode or result.stdout.decode(errors="replace").strip() != marker
+            or (provider == "codex" and b"Code Mode is unavailable" in result.stderr)):
         raise RuntimeError("provider did not answer challenge")
 
 

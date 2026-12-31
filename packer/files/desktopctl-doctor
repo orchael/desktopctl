@@ -258,6 +258,16 @@ fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 
+# The native Codex launcher uses a separately downloaded Code Mode host. A
+# version probe of the main executable cannot detect a missing companion.
+if [ -x /usr/local/bin/desktopctl-verified-approvals ]; then
+  if /usr/bin/python3 -I /usr/local/bin/desktopctl-verified-approvals --check-codex >/dev/null 2>&1; then
+    _ok "Verified Codex runtime: configured executable and companion valid"
+  else
+    _fail "Verified Codex runtime: executable or Code Mode host missing or invalid"
+  fi
+fi
+
 echo ""
 printf 'Result: %d OK, %d FAIL\n' "$_pass" "$_fail"
 

@@ -41,7 +41,7 @@ bin/desktopctl version
 candidate_config=$(mktemp /tmp/desktopctl-ami-release-XXXXXX.yaml)
 cp ~/.config/desktopctl/config-dev-us-east-2.yaml "$candidate_config"
 chmod 600 "$candidate_config"
-bin/desktopctl --config "$candidate_config" ami build --regions us-east-2
+bin/desktopctl --config "$candidate_config" --profile marka ami build --regions us-east-2
 ```
 
 Record the emitted AMI ID. A private build writes AMI history and updates the
@@ -67,7 +67,7 @@ sed -i '/^[[:space:]]*galaxy_file[[:space:]]*=/d; /^[[:space:]]*galaxy_force_ins
 ansible-galaxy collection install --force --no-deps -p /tmp/desktopctl-collections \
   git+https://github.com/ansible-collections/ansible.posix.git,31376a3ee6bda4ff735ce43bf76e808a6593873f \
   git+https://github.com/ansible-collections/community.general.git,127e59a2da44c36ee875f4c9b4381834dfc9f867
-bin/desktopctl --config "$candidate_config" ami build \
+bin/desktopctl --config "$candidate_config" --profile marka ami build \
   --packer-dir "$stage/packer" --regions us-east-2
 ```
 
@@ -82,9 +82,9 @@ removes its own desktop and EFS workspace. Save the two printed `state.json`
 paths and confirm both `selected AMI` lines show the candidate ID.
 
 ```bash
-bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml --profile marka \
   --cli ./bin/desktopctl --ami AMI_ID --scenario daily-components --timeout 45m
-bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml \
+bash scripts/e2e.sh --config ~/.config/desktopctl/config-dev-us-east-2.yaml --profile marka \
   --cli ./bin/desktopctl --ami AMI_ID --scenario daily-lifecycle --timeout 60m
 ```
 
@@ -95,6 +95,36 @@ it may have been repaired after a failure. A failed run retains its resources fo
 inspection, clean up only that run with
 `bash scripts/e2e.sh --cli ./bin/desktopctl --cleanup /path/to/state.json`.
 Do not promote while either scenario fails or cleanup is incomplete.
+
+Also launch a fresh **local** workspace from the same candidate. The two
+automated daily scenarios use EFS and cannot exercise the new local trust and
+edit defaults. This check reads the resulting Claude trust entry, configured
+native Codex launcher, checksum, permissions, and live daemon gates; then the
+daily probe challenges both configured provider launchers. Use the dev profile
+and the SSH key from the selected desktopctl config:
+
+```bash
+local_name="ami-local-$(date -u +%Y%m%d%H%M%S)"
+local_result=$(mktemp /tmp/desktopctl-ami-local-XXXXXX.json)
+bin/desktopctl --config "$candidate_config" --profile marka create \
+  --env dev --name "$local_name" --workspace-mode local \
+  --repo github.com/orchael/desktopctl --instance-type m7i.large \
+  --ami AMI_ID --json > "$local_result"
+local_id=$(jq -r .desktop_id "$local_result")
+instance_id=$(bin/desktopctl --config "$candidate_config" --profile marka \
+  status "$local_id" --json | jq -r .instance_id)
+ssh -i ~/.ssh/id_ed25519 -o HostKeyAlias="$instance_id" -o BatchMode=yes \
+  "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+  < tests/e2e/remote_managed_local.py
+ssh -i ~/.ssh/id_ed25519 -o HostKeyAlias="$instance_id" -o BatchMode=yes \
+  "ubuntu@$local_id.desktops.orchael.dev" 'python3 - /workspace/desktopctl' \
+  < tests/e2e/remote_daily.py
+bin/desktopctl --config "$candidate_config" --profile marka terminate "$local_id"
+```
+
+Retain a failed desktop for diagnosis, then terminate that exact ID. Record
+the candidate AMI, local desktop ID, both PASS labels, and termination in the
+release evidence. Do not promote if this local check fails or remains uncleared.
 
 If a provider session probe fails, inspect the retained desktop before
 cleanup. Cloud-init writes provider credentials to

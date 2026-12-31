@@ -33,7 +33,7 @@ class DailyRemoteTest(unittest.TestCase):
                      mock.patch.object(DAILY, "provider_launcher", return_value=("/opt/desktopctl-verified/codex/0.174.0/codex", [])), \
                      mock.patch.object(DAILY, "command", side_effect=bridge_calls) as bridge, \
                      mock.patch.object(DAILY.subprocess, "run", return_value=SimpleNamespace(
-                         returncode=0, stdout=answer.encode())) as launch:
+                         returncode=0, stdout=answer.encode(), stderr=b"")) as launch:
                     if expected_success:
                         DAILY.provider_session("codex", Path("/workspace/desktopctl"))
                     else:
@@ -48,7 +48,8 @@ class DailyRemoteTest(unittest.TestCase):
         with mock.patch.object(DAILY, "bridge_provider_session"), \
              mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", "answer")), \
              mock.patch.object(DAILY, "provider_launcher", return_value=("/opt/desktopctl-verified/codex/0.174.0/codex", [])):
-            for outcome in (SimpleNamespace(returncode=1, stdout=b"answer\n"),
+            for outcome in (SimpleNamespace(returncode=1, stdout=b"answer\n", stderr=b""),
+                            SimpleNamespace(returncode=0, stdout=b"answer\n", stderr=b"Code Mode is unavailable"),
                             subprocess.TimeoutExpired("codex", 90)):
                 with self.subTest(outcome=type(outcome).__name__), \
                      mock.patch.object(DAILY.subprocess, "run", side_effect=(outcome

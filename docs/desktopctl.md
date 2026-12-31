@@ -352,9 +352,13 @@ keys. Rebuilding the pinned provider runtime upgrades this ordinary Codex copy.
 On desktops with verified Codex command review, `providers.codex.binary` in
 `~/.config/bridgectl/config.yaml` instead points to a separately pinned native
 Codex executable under `/opt/desktopctl-verified`. Reinstalling the provider
-runtime does not upgrade that executable. Check the configured binary after a
-bridgectl upgrade; update its executable and digest together with a compatible
-Bridge verifier, or replace the desktop with a validated AMI and CLI combination.
+runtime does not upgrade that executable. The same directory must contain the
+checksum-pinned `codex-code-mode-host` executable; `codex --version` alone does
+not test Code Mode. `sudo /usr/local/bin/desktopctl-doctor` verifies both files
+and reports a failure if either is missing or modified. Check the configured
+binary after a bridgectl upgrade; update both executable pins together with a
+compatible Bridge verifier, or replace the desktop with a validated AMI and CLI
+combination.
 If doctor reports the update prompt setting as missing, run `sudo -u ubuntu python3 /usr/local/bin/desktopctl-codex-home-config /home/ubuntu/.config/bridgectl/codex-home/config.toml` on an AMI desktop, or use the same updater at `/opt/desktopctl/codex_home_config.py` on a fallback desktop.
 
 ```

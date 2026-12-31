@@ -325,7 +325,8 @@ existing trust setting.
 On a managed AMI with bridgectl 1.14.2 or newer, a fresh local workspace also
 gets the Codex `edit` preset. Bridgectl uses `workspace-write` and `on-request`
 for routine edits, builds, and tests. Bootstrap rejects unexpected ACL writers,
-custom launchers, fallbacks, and conflicting Codex policies. Network access,
+custom launchers, and fallbacks. An explicit restrictive Codex policy keeps its
+setting and skips the default edit preset. Network access,
 writes outside the sandbox, and other escalations may still require a decision.
 EFS workspaces and older AMIs retain their existing Codex policy.
 

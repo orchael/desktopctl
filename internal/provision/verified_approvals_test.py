@@ -79,12 +79,11 @@ class ProvisioningTest(unittest.TestCase):
         policy.check_workspace(root, home)
         settings = home / "config.toml"
         settings.write_text('sandbox_mode = "workspace-write"\napproval_policy = "on-request"')
-        policy.check_workspace(root, home)
+        self.assertTrue(policy.check_workspace(root, home))
         for setting in ['sandbox_mode = "read-only"', 'approval_policy = "untrusted"',
                         '[sandbox_workspace_write]\nnetwork_access = true']:
             settings.write_text(setting)
-            with self.assertRaises(ValueError):
-                policy.check_workspace(root, home)
+            self.assertFalse(policy.check_workspace(root, home))
         settings.unlink()
         stale = root / ".git"
         stale.mkdir()
@@ -94,6 +93,17 @@ class ProvisioningTest(unittest.TestCase):
         acl.return_value += "default:group:456:rwx\n"
         with self.assertRaises(ValueError):
             policy.check_workspace(root, home)
+
+    @patch.object(policy, "check_workspace", return_value=False)
+    @patch.object(policy, "check_codex")
+    def test_explicit_codex_policy_skips_default_edits_but_keeps_verified_launcher(self, check, workspace):
+        policy.configure(self.path, True, False, edits=True)
+        settings = yaml.safe_load(self.path.read_text())
+        self.assertEqual(settings["providers"]["codex"]["binary"], str(policy.CODEX))
+        self.assertEqual(settings["providers"]["codex"]["args"], [])
+        self.assertNotIn("permission_preset", settings["providers"]["codex"])
+        check.assert_called_once_with()
+        workspace.assert_called_once()
 
     @patch.object(policy, "check_codex")
     def test_codex_only_preserves_other_settings_and_is_idempotent(self, check):
@@ -140,10 +150,34 @@ class ProvisioningTest(unittest.TestCase):
 
     def test_download_hash_is_for_uncompressed_executable(self):
         self.assertIn("/rust-v0.174.0/codex-x86_64-unknown-linux-musl.tar.gz", policy.URL)
+        self.assertIn("/rust-v0.174.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz", policy.HOST_URL)
+        self.assertEqual(policy.HOST, policy.CODEX.with_name("codex-code-mode-host"))
         with self.assertRaises(ValueError):
             policy.verify_digest(self.path)
         with patch.object(policy, "CODEX_SHA", hashlib.sha256(self.path.read_bytes()).hexdigest()):
             policy.verify_digest(self.path)
+        with self.assertRaises(ValueError):
+            policy.verify_digest(self.path, policy.HOST_SHA)
+
+    @patch.object(policy, "check_artifact")
+    def test_codex_integrity_requires_companion_host(self, check):
+        policy.check_codex()
+        self.assertEqual(check.call_args_list[0].args, (policy.CODEX, policy.CODEX_SHA))
+        self.assertEqual(check.call_args_list[1].args, (policy.HOST, policy.HOST_SHA))
+
+    @patch.object(policy, "check_codex")
+    def test_health_check_verifies_configured_native_runtime(self, check):
+        with patch.object(policy, "CONFIG", self.path):
+            policy.check_configured_codex()
+            check.assert_not_called()
+            self.config["providers"]["codex"].update(binary=str(policy.CODEX), args=[])
+            self.write_config()
+            policy.check_configured_codex()
+            check.assert_called_once_with()
+            self.config["providers"]["codex"]["binary"] = str(policy.HOST)
+            self.write_config()
+            with self.assertRaises(ValueError):
+                policy.check_configured_codex()
 
     @patch.object(policy.subprocess, "run")
     def test_claude_version_floor(self, run):
