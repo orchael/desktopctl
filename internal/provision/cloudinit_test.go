@@ -801,7 +801,7 @@ func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
 	check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper" --workspace-edits || exit 1`)
 	guard := strings.Index(out, `[ -L /workspace ] || [ "$(findmnt -n -o TARGET -T /workspace)" != "/" ]`)
 	clone := strings.Index(out, "# --- clone repositories ---")
-	if guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user start bridgectl") {
+	if !strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") || guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user start bridgectl") {
 		t.Fatal("workspace checks must run on a local empty desktop before clone and startup")
 	}
 	for _, disabled := range []string{"--install-codex", "APPROVALS=1", "trust-claude-workspace"} {
@@ -866,6 +866,10 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		out, err := RenderCloudInit(cfg)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") != tc.codex ||
+			strings.Contains(out, "UnsetEnvironment=BRIDGE_CLAUDE_UNPROTECTED") != tc.claude {
+			t.Fatal("opted-in providers must not inherit unprotected mode")
 		}
 		for key, want := range map[string]bool{codex: tc.codex, claude: tc.claude, experimental: false} {
 			if strings.Contains(out, "Environment="+key+"=1") != want || strings.Contains(out, "UnsetEnvironment="+key) == want {

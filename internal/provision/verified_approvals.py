@@ -115,8 +115,10 @@ def check_workspace(workspace, home):
         raise ValueError("unsafe Codex home")
     if settings.exists():
         parsed = tomllib.loads(settings.read_text(encoding="utf-8"))
-        if {"sandbox_mode", "sandbox_workspace_write", "approval_policy", "approvals_reviewer",
-                "permissions", "default_permissions", "profile", "profiles"} & parsed.keys():
+        if (parsed.get("sandbox_mode", "workspace-write") != "workspace-write"
+                or parsed.get("approval_policy", "on-request") != "on-request"
+                or {"sandbox_workspace_write", "approvals_reviewer", "permissions", "default_permissions",
+                    "profile", "profiles"} & parsed.keys()):
             raise ValueError("custom Codex policy")
 
 

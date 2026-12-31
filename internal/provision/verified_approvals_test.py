@@ -78,6 +78,8 @@ class ProvisioningTest(unittest.TestCase):
         home.mkdir()
         policy.check_workspace(root, home)
         settings = home / "config.toml"
+        settings.write_text('sandbox_mode = "workspace-write"\napproval_policy = "on-request"')
+        policy.check_workspace(root, home)
         for setting in ['sandbox_mode = "read-only"', 'approval_policy = "untrusted"',
                         '[sandbox_workspace_write]\nnetwork_access = true']:
             settings.write_text(setting)

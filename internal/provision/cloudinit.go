@@ -1317,6 +1317,12 @@ runcmd:
     sudo -H -u ubuntu /usr/bin/tee /home/ubuntu/.config/systemd/user/bridgectl.service.d/zzz-approvals.conf >/dev/null <<'UNIT' || exit 1
     [Service]
     UnsetEnvironment=BRIDGECTL_EXPERIMENTAL_LONG_CODEX_APPROVALS
+{{- if or .CodexWorkspaceEdits .VerifiedCodexApprovals}}
+    UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED
+{{- end}}
+{{- if .ClaudeExactApprovals}}
+    UnsetEnvironment=BRIDGE_CLAUDE_UNPROTECTED
+{{- end}}
 {{- if .VerifiedCodexApprovals}}
     Environment=BRIDGECTL_VERIFIED_CODEX_APPROVALS=1
 {{- else}}
@@ -1682,7 +1688,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		return "", errors.New("remote approvals require a managed AMI with stable bridgectl 1.14.3 or newer")
 	}
 	if cfg.CodexWorkspaceEdits && !cfg.PackagesPreInstalled {
-		return "", errors.New("Codex workspace edits require a managed AMI")
+		return "", errors.New("provisioning Codex workspace edits requires a managed AMI")
 	}
 	if cfg.TrustClaudeWorkspace || cfg.CodexWorkspaceEdits {
 		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
