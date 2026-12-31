@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import tempfile
 import tomllib
 
@@ -20,10 +21,37 @@ def safe_path(path: pathlib.Path) -> None:
         raise ValueError(f"refusing symlinked configuration path: {path}")
 
 
+def add_to_inline_servers(config: str, original: dict, url: str) -> str:
+    lines = config.splitlines(keepends=True)
+    assignment = re.compile(r'^\s*(?:mcp_servers|"mcp_servers"|\'mcp_servers\')\s*=\s*\{')
+    for index, line in enumerate(lines):
+        if not assignment.match(line):
+            continue
+        closing = line.rfind("}")
+        if closing < 0:
+            continue
+        opening = line.find("{")
+        separator = ", " if line[opening + 1:closing].strip() else ""
+        replacement = line[:closing] + f'{separator}{NAME} = {{ url = "{url}" }}' + line[closing:]
+        candidate = "".join(lines[:index] + [replacement] + lines[index + 1:])
+        try:
+            parsed = tomllib.loads(candidate)
+        except tomllib.TOMLDecodeError:
+            continue
+        servers = dict(parsed.get("mcp_servers", {}))
+        if servers.pop(NAME, None) != {"url": url}:
+            continue
+        parsed = dict(parsed)
+        parsed["mcp_servers"] = servers
+        if parsed == original:
+            return candidate
+    raise ValueError("cannot safely add Bridge MCP to inline mcp_servers")
+
+
 def codex_config(path: pathlib.Path, url: str, status: bool) -> bool:
     safe_path(path)
-    original_text = path.read_text(encoding="utf-8") if path.exists() else ""
-    data = tomllib.loads(original_text)
+    original_text = path.read_text(encoding="utf-8") if path.exists() else None
+    data = tomllib.loads(original_text or "")
     servers = data.get("mcp_servers", {})
     if not isinstance(servers, dict):
         raise ValueError(f"mcp_servers must be a table in {path}")
@@ -39,20 +67,14 @@ def codex_config(path: pathlib.Path, url: str, status: bool) -> bool:
     if current is not None and store == "file":
         return True
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Append a table only after parsing the existing file. Inline mcp_servers
-    # maps cannot accept a child table, so fail without rewriting user settings.
-    if current is None and "mcp_servers" in data and "mcp_servers =" in original_text:
-        raise ValueError(f"inline mcp_servers must be migrated before adding {NAME} in {path}")
-    updated_text = original_text
+    updated_text = original_text or ""
     if store is None:
-        lines = updated_text.splitlines(keepends=True)
-        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
-        if first_table == len(lines) and lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines.insert(first_table, 'mcp_oauth_credentials_store = "file"\n')
-        updated_text = "".join(lines)
+        updated_text = 'mcp_oauth_credentials_store = "file"\n' + updated_text
     if current is None:
-        updated_text = updated_text.rstrip("\n") + f'\n\n[mcp_servers.{NAME}]\nurl = "{url}"\n'
+        if "mcp_servers" in data and re.search(r'(?m)^\s*(?:mcp_servers|"mcp_servers"|\'mcp_servers\')\s*=', original_text or ""):
+            updated_text = add_to_inline_servers(updated_text, tomllib.loads(updated_text), url)
+        else:
+            updated_text = updated_text.rstrip("\n") + f'\n\n[mcp_servers.{NAME}]\nurl = "{url}"\n'
     updated = tomllib.loads(updated_text)
     updated_servers = dict(updated.get("mcp_servers", {}))
     if current is None and updated_servers.pop(NAME, None) != {"url": url}:
@@ -70,13 +92,13 @@ def codex_config(path: pathlib.Path, url: str, status: bool) -> bool:
         original.pop("mcp_servers", None)
     if updated != original:
         raise ValueError(f"Bridge MCP setup changed unrelated settings in {path}")
-    if path.exists() and path.read_text(encoding="utf-8") != original_text:
-        raise ValueError(f"Codex configuration changed during setup: {path}")
     fd, temporary = tempfile.mkstemp(prefix=".config.toml.", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             output.write(updated_text)
         os.chmod(temporary, 0o600)
+        if (path.read_text(encoding="utf-8") if path.exists() else None) != original_text:
+            raise ValueError(f"Codex configuration changed during setup: {path}")
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):

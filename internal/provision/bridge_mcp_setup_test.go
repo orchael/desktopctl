@@ -151,23 +151,81 @@ func TestBridgeMCPSetupAddsFileStoreToExistingRegistration(t *testing.T) {
 	}
 }
 
-func TestBridgeMCPSetupRejectsInlineMapWithoutChangingConfig(t *testing.T) {
+func TestBridgeMCPSetupPreservesInlineMap(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, ".codex/config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	original := "mcp_servers = { pilot = { command = \"pilot\" } }\n"
+	original := "model = \"gpt-5\"\nmcp_servers = { pilot = { command = \"pilot\" } }\n"
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := exec.Command("python3", "bridge_mcp_setup.py", "--home", home, "--environment", "prod").CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "inline mcp_servers") {
-		t.Fatalf("expected safe inline-map rejection: %v: %s", err, out)
+	if err != nil {
+		t.Fatalf("inline-map setup: %v: %s", err, out)
 	}
 	current, err := os.ReadFile(path)
-	if err != nil || string(current) != original {
-		t.Fatalf("inline-map rejection changed config: %v: %s", err, current)
+	if err != nil || !strings.Contains(string(current), `pilot = { command = "pilot" }`) || !strings.Contains(string(current), `orchael-bridge = { url = "https://bridge.orchael.com/mcp" }`) || !strings.Contains(string(current), `model = "gpt-5"`) {
+		t.Fatalf("inline-map setup lost config: %v: %s", err, current)
+	}
+}
+
+func TestBridgeMCPSetupPreservesMultilineRootString(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".codex/config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := "note = \"\"\"\n[looks.like.table]\n\"\"\"\n[mcp_servers.pilot]\ncommand = \"pilot\"\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("python3", "bridge_mcp_setup.py", "--home", home, "--environment", "prod").CombinedOutput()
+	if err != nil {
+		t.Fatalf("multiline setup: %v: %s", err, out)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(current), original) || !strings.HasPrefix(string(current), "mcp_oauth_credentials_store = \"file\"\n") {
+		t.Fatalf("multiline setup lost config: %v: %s", err, current)
+	}
+}
+
+func TestBridgeMCPSetupRejectsConcurrentCodexConfigChange(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".codex/config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("model = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code := `
+import pathlib
+import sys
+from unittest.mock import patch
+import bridge_mcp_setup as setup
+
+path = pathlib.Path(sys.argv[1])
+original_mkstemp = setup.tempfile.mkstemp
+def concurrent_write(*args, **kwargs):
+    path.write_text('concurrent = true', encoding="utf-8")
+    return original_mkstemp(*args, **kwargs)
+with patch.object(setup.tempfile, "mkstemp", side_effect=concurrent_write):
+    try:
+        setup.codex_config(path, setup.URLS["prod"], False)
+    except ValueError as error:
+        assert "changed during setup" in str(error)
+    else:
+        raise AssertionError("concurrent update was overwritten")
+`
+	out, err := exec.Command("python3", "-c", code, path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("concurrent setup: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "concurrent = true" {
+		t.Fatalf("concurrent update lost: %v: %s", err, data)
 	}
 }
 
