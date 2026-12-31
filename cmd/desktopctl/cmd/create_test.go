@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -224,18 +226,19 @@ func TestDefaultManagedProviderFeatures(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name, profile, workspace, version     string
-		preinstalled, trust, edits, approvals bool
+		name, profile, workspace, version             string
+		preinstalled, helper, trust, edits, approvals bool
 	}{
-		{"managed 1.14.2", "standard", workspaceModeLocal, "1.14.2", true, true, true, false},
-		{"managed 1.14.3", "standard", workspaceModeLocal, "1.14.3", true, true, true, true},
-		{"retained EFS", "standard", workspaceModeEFS, "1.14.3", true, false, false, true},
-		{"older image", "standard", workspaceModeLocal, "1.14.1", true, false, false, false},
-		{"base image", "standard", workspaceModeLocal, "1.14.2", false, true, false, false},
-		{"execution host", executionBootstrapProfile, workspaceModeLocal, "1.14.3", true, false, false, false},
+		{"managed 1.14.2", "standard", workspaceModeLocal, "1.14.2", true, true, true, true, false},
+		{"managed 1.14.3", "standard", workspaceModeLocal, "1.14.3", true, true, true, true, true},
+		{"retained EFS", "standard", workspaceModeEFS, "1.14.3", true, true, false, false, true},
+		{"missing helper", "standard", workspaceModeLocal, "1.14.3", true, false, true, false, false},
+		{"older image", "standard", workspaceModeLocal, "1.14.1", true, true, false, false, false},
+		{"base image", "standard", workspaceModeLocal, "1.14.2", false, false, true, false, false},
+		{"execution host", executionBootstrapProfile, workspaceModeLocal, "1.14.3", true, true, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			trust, edits, approvals := defaultManagedProviderFeatures(tc.profile, tc.workspace, tc.preinstalled, tc.version)
+			trust, edits, approvals := defaultManagedProviderFeatures(tc.profile, tc.workspace, tc.preinstalled, tc.version, tc.helper)
 			if trust != tc.trust || edits != tc.edits || approvals != tc.approvals {
 				t.Fatalf("got trust=%t edits=%t approvals=%t, want %t %t %t", trust, edits, approvals, tc.trust, tc.edits, tc.approvals)
 			}
@@ -1077,6 +1080,19 @@ func TestGzipBase64UserData(t *testing.T) {
 	}
 	if string(decoded) != userData {
 		t.Fatalf("decoded user-data = %q, want %q", string(decoded), userData)
+	}
+}
+
+func TestGzipBase64UserDataRejectsEC2Limit(t *testing.T) {
+	var input bytes.Buffer
+	for i := uint64(0); input.Len() <= 20*1024; i++ {
+		var counter [8]byte
+		binary.LittleEndian.PutUint64(counter[:], i)
+		sum := sha256.Sum256(counter[:])
+		input.Write(sum[:])
+	}
+	if _, err := gzipBase64UserData(input.String()); err == nil || !strings.Contains(err.Error(), "limit 16384") {
+		t.Fatalf("expected EC2 user-data limit error, got %v", err)
 	}
 }
 

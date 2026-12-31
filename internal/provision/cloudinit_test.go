@@ -792,8 +792,24 @@ func TestBridgectlReleasePin(t *testing.T) {
 	}
 }
 
+const testManagedProviderHelperSHA256 = "56757a12d8974a26b81c4763e0565c543888a700adbf221c45a4375e02e1bb62"
+
+func TestManagedProviderRequiresBakedHelperDigest(t *testing.T) {
+	cfg := &BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.3", WorkspacePath: "/workspace", WorkspaceMode: "local"}
+	for _, digest := range []string{"", "bad", strings.Repeat("A", 64), strings.Repeat("a", 63) + "'"} {
+		cfg.ManagedProviderHelperSHA256 = digest
+		if _, err := RenderCloudInit(cfg); err == nil {
+			t.Fatalf("accepted invalid baked helper digest %q", digest)
+		}
+	}
+	cfg.ManagedProviderHelperSHA256 = testManagedProviderHelperSHA256
+	if _, err := RenderCloudInit(cfg); err != nil {
+		t.Fatalf("rejected valid baked helper digest: %v", err)
+	}
+}
+
 func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
-	cfg := BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.2"}
+	cfg := BootstrapConfig{CodexWorkspaceEdits: true, PackagesPreInstalled: true, BridgePackageVersion: "1.14.2", ManagedProviderHelperSHA256: testManagedProviderHelperSHA256}
 	out, err := RenderCloudInit(&cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -831,6 +847,7 @@ func TestCodexWorkspaceEditsRejectUnsafeHosts(t *testing.T) {
 	} {
 		cfg.CodexWorkspaceEdits = true
 		cfg.PackagesPreInstalled = true
+		cfg.ManagedProviderHelperSHA256 = testManagedProviderHelperSHA256
 		if _, err := RenderCloudInit(&cfg); err == nil {
 			t.Fatalf("accepted unsafe Codex edits: %+v", cfg)
 		}
@@ -861,7 +878,8 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		cfg := &BootstrapConfig{
 			DesktopID: "d-review", PackagesPreInstalled: true, BridgePackageVersion: "1.14.3",
 			VerifiedCodexApprovals: tc.codex, ClaudeExactApprovals: tc.claude,
-			BridgeEnrollmentSecretPath: "/bridge",
+			ManagedProviderHelperSHA256: testManagedProviderHelperSHA256,
+			BridgeEnrollmentSecretPath:  "/bridge",
 		}
 		out, err := RenderCloudInit(cfg)
 		if err != nil {
@@ -883,9 +901,9 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		if !cfg.RemoteApprovals() {
 			continue
 		}
-		if !strings.Contains(out, "cat >/usr/local/bin/desktopctl-verified-approvals <<'PY' || exit 1") ||
-			!strings.Contains(out, "chown root:root /usr/local/bin/desktopctl-verified-approvals") {
-			t.Fatal("provider helper must be installed in a root-owned directory")
+		if strings.Contains(out, "cat >/usr/local/bin/desktopctl-verified-approvals") ||
+			!strings.Contains(out, "stat -c '%u:%g:%a'") || !strings.Contains(out, testManagedProviderHelperSHA256) {
+			t.Fatal("provider helper must be verified against the baked AMI")
 		}
 		check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper"`+tc.args+" || exit 1")
 		unit := strings.Index(out, "zzz-approvals.conf")

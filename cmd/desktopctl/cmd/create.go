@@ -795,49 +795,51 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		bridgePackageVersion = strings.TrimPrefix(createBridgePackageVersion, "v")
 	}
 	preinstalled := amiID != "" && !createBootstrapPackages
+	managedProviderHelperSHA256 := awsx.AMIMetadataTag(amiInfo, "ManagedProviderHelperSHA256")
 	trustWorkspace, codexEdits, remoteApprovals := defaultManagedProviderFeatures(
-		createBootstrapProfile, createWorkspaceMode, preinstalled, bridgePackageVersion)
+		createBootstrapProfile, createWorkspaceMode, preinstalled, bridgePackageVersion, managedProviderHelperSHA256 != "")
 	bootCfg := &provision.BootstrapConfig{
-		DesktopID:                  desktopID,
-		Hostname:                   hostname,
-		GitHubOwner:                owner,
-		Repos:                      req.Repos,
-		WorkspacePath:              "/workspace",
-		TrustClaudeWorkspace:       trustWorkspace,
-		CodexWorkspaceEdits:        codexEdits,
-		VerifiedCodexApprovals:     remoteApprovals,
-		ClaudeExactApprovals:       remoteApprovals,
-		BridgePort:                 cfg.Agent.BridgePort,
-		BridgeEnrollmentSecretPath: bridgeEnrollmentSecret,
-		DesktopProfile:             desktopProfile,
-		NoVNCHTTPPort:              provision.DefaultNoVNCHTTPPort,
-		NoVNCHTTPSPort:             provision.DefaultNoVNCHTTPSPort,
-		PublicNoVNC:                cfg.Desktop.PublicNoVNC,
-		PublicNoVNCHTTP01Handoff:   cfg.Desktop.PublicNoVNCHTTP01Handoff,
-		CertbotEmail:               "admin@orchael.ai",
-		GitHubSecretPath:           gitHubSecret,
-		PublicGitHubSources:        publicGitHubSources,
-		TailscaleNetwork:           tailscaleNetwork,
-		TailscaleSecretPath:        tailscaleSecretPath,
-		StepCAServerDNS:            stepCAServer,
-		StepCAFingerprint:          stepCAFingerprint,
-		StepCAProvisioner:          stepCAProvisioner,
-		StepCASecretPath:           stepCASecretPath,
-		StepCAClients:              stepCAClients,
-		AWSRegion:                  cfg.AWS.Region,
-		Environment:                env,
-		BridgeMCPEnvironment:       createBridgeMCPEnvironment,
-		WorkspaceMode:              createWorkspaceMode,
-		WorkspaceName:              createWorkspaceName,
-		PackagesPreInstalled:       preinstalled,
-		BridgePackageVersion:       bridgePackageVersion,
-		NoDNS:                      createNoDNS,
-		SSHPublicKey:               sshPubKey,
-		GitUserName:                cfg.GitHub.GitUserName,
-		GitUserEmail:               cfg.GitHub.GitUserEmail,
-		NPMGitHubScopes:            npmGitHubScopes,
-		SwapSizeGB:                 swapSizeGB,
-		AVDs:                       avds,
+		DesktopID:                   desktopID,
+		Hostname:                    hostname,
+		GitHubOwner:                 owner,
+		Repos:                       req.Repos,
+		WorkspacePath:               "/workspace",
+		TrustClaudeWorkspace:        trustWorkspace,
+		CodexWorkspaceEdits:         codexEdits,
+		VerifiedCodexApprovals:      remoteApprovals,
+		ClaudeExactApprovals:        remoteApprovals,
+		ManagedProviderHelperSHA256: managedProviderHelperSHA256,
+		BridgePort:                  cfg.Agent.BridgePort,
+		BridgeEnrollmentSecretPath:  bridgeEnrollmentSecret,
+		DesktopProfile:              desktopProfile,
+		NoVNCHTTPPort:               provision.DefaultNoVNCHTTPPort,
+		NoVNCHTTPSPort:              provision.DefaultNoVNCHTTPSPort,
+		PublicNoVNC:                 cfg.Desktop.PublicNoVNC,
+		PublicNoVNCHTTP01Handoff:    cfg.Desktop.PublicNoVNCHTTP01Handoff,
+		CertbotEmail:                "admin@orchael.ai",
+		GitHubSecretPath:            gitHubSecret,
+		PublicGitHubSources:         publicGitHubSources,
+		TailscaleNetwork:            tailscaleNetwork,
+		TailscaleSecretPath:         tailscaleSecretPath,
+		StepCAServerDNS:             stepCAServer,
+		StepCAFingerprint:           stepCAFingerprint,
+		StepCAProvisioner:           stepCAProvisioner,
+		StepCASecretPath:            stepCASecretPath,
+		StepCAClients:               stepCAClients,
+		AWSRegion:                   cfg.AWS.Region,
+		Environment:                 env,
+		BridgeMCPEnvironment:        createBridgeMCPEnvironment,
+		WorkspaceMode:               createWorkspaceMode,
+		WorkspaceName:               createWorkspaceName,
+		PackagesPreInstalled:        preinstalled,
+		BridgePackageVersion:        bridgePackageVersion,
+		NoDNS:                       createNoDNS,
+		SSHPublicKey:                sshPubKey,
+		GitUserName:                 cfg.GitHub.GitUserName,
+		GitUserEmail:                cfg.GitHub.GitUserEmail,
+		NPMGitHubScopes:             npmGitHubScopes,
+		SwapSizeGB:                  swapSizeGB,
+		AVDs:                        avds,
 	}
 	agentSecret := agentSecretPath
 	if cfg.SaaSMode {
@@ -1295,13 +1297,13 @@ func createReadinessReason(profile string, bootstrapPackages bool, bridgeEnrollm
 
 // Default only to capabilities supported by the selected image and workspace.
 // Older AMIs and retained workspaces keep their existing provider policy.
-func defaultManagedProviderFeatures(profile, workspaceMode string, preinstalled bool, bridgeVersion string) (trust, edits, approvals bool) {
+func defaultManagedProviderFeatures(profile, workspaceMode string, preinstalled bool, bridgeVersion string, managedHelper bool) (trust, edits, approvals bool) {
 	if profile != "standard" {
 		return false, false, false
 	}
 	trust = workspaceMode == workspaceModeLocal && provision.SupportsBridgePatch(bridgeVersion, 2)
-	edits = trust && preinstalled
-	approvals = preinstalled && provision.SupportsBridgePatch(bridgeVersion, 3)
+	edits = trust && preinstalled && managedHelper
+	approvals = preinstalled && managedHelper && provision.SupportsBridgePatch(bridgeVersion, 3)
 	return trust, edits, approvals
 }
 
@@ -1356,12 +1358,18 @@ var secretPathSlugRe = regexp.MustCompile(`[^A-Za-z0-9_+=.@-]+`)
 
 func gzipBase64UserData(userData string) (string, error) {
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return "", err
+	}
 	if _, err := zw.Write([]byte(userData)); err != nil {
 		return "", err
 	}
 	if err := zw.Close(); err != nil {
 		return "", err
+	}
+	if buf.Len() > 16*1024 {
+		return "", fmt.Errorf("compressed EC2 user-data is %d bytes (limit 16384)", buf.Len())
 	}
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }

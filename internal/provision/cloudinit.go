@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"text/template"
 
@@ -34,9 +35,6 @@ var bridgeEnrollScript string
 //go:embed runner_agent_context.py
 var runnerAgentContextScript string
 
-//go:embed verified_approvals.py
-var verifiedApprovalsScript string
-
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
 	BridgectlVersion      = "v1.14.3"
@@ -46,49 +44,50 @@ const (
 
 // BootstrapConfig holds the parameters for rendering the cloud-init user-data.
 type BootstrapConfig struct {
-	PublicNoVNC                bool
-	PublicNoVNCHTTP01Handoff   bool
-	DesktopID                  string
-	Hostname                   string // FQDN used for certbot cert and novnc-desktop cert path
-	GitHubOwner                string
-	Repos                      []string
-	WorkspacePath              string
-	WorkspaceMode              string
-	WorkspaceName              string
-	TrustClaudeWorkspace       bool `json:",omitempty"`
-	CodexWorkspaceEdits        bool `json:"-"`
-	VerifiedCodexApprovals     bool `json:"-"`
-	ClaudeExactApprovals       bool `json:"-"`
-	EFSFileSystemID            string
-	EFSAccessPointID           string
-	BridgePort                 int
-	DesktopProfile             string // optional owner/repository[:path] profile installed as ubuntu
-	NoVNCHTTPPort              int
-	NoVNCHTTPSPort             int
-	CertbotEmail               string
-	GitHubSecretPath           string   // AWS Secrets Manager path: /desktopctl/<owner>/github
-	PublicGitHubSources        bool     // clone public repositories and profiles without SSH credentials
-	AgentSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
-	BridgeEnrollmentSecretPath string   // separate Secrets Manager JSON secret for Bridge machine login
-	BridgePackageVersion       string   // exact preinstalled Debian version for a bound execution image
-	ProfileSecretPath          string   // selected profile's required AWS Secrets Manager secret
-	DesktopSecretPaths         []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
-	TailscaleNetwork           string   // optional Tailscale tailnet/network name
-	TailscaleSecretPath        string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
-	StepCAServerDNS            string   // optional step-ca DNS name
-	StepCAFingerprint          string   // optional step-ca root fingerprint for non-interactive bootstrap
-	StepCAProvisioner          string   // step-ca provisioner used for bridge host certs
-	StepCASecretPath           string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
-	StepCAClients              []StepCAClient
-	AWSRegion                  string
-	Environment                string
-	BridgeMCPEnvironment       string // optional dev|prod override for the user-level Bridge MCP endpoint
-	PackagesPreInstalled       bool
-	NoDNS                      bool
-	SSHPublicKey               string // ed25519/RSA public key injected into ubuntu's authorized_keys
-	GitUserName                string // git config user.name written to ubuntu's global git config
-	GitUserEmail               string // git config user.email written to ubuntu's global git config
-	NPMGitHubScopes            []string
+	PublicNoVNC                 bool
+	PublicNoVNCHTTP01Handoff    bool
+	DesktopID                   string
+	Hostname                    string // FQDN used for certbot cert and novnc-desktop cert path
+	GitHubOwner                 string
+	Repos                       []string
+	WorkspacePath               string
+	WorkspaceMode               string
+	WorkspaceName               string
+	TrustClaudeWorkspace        bool   `json:",omitempty"`
+	CodexWorkspaceEdits         bool   `json:"-"`
+	VerifiedCodexApprovals      bool   `json:"-"`
+	ClaudeExactApprovals        bool   `json:"-"`
+	ManagedProviderHelperSHA256 string `json:"-"` // SHA-256 of the helper baked into the selected AMI
+	EFSFileSystemID             string
+	EFSAccessPointID            string
+	BridgePort                  int
+	DesktopProfile              string // optional owner/repository[:path] profile installed as ubuntu
+	NoVNCHTTPPort               int
+	NoVNCHTTPSPort              int
+	CertbotEmail                string
+	GitHubSecretPath            string   // AWS Secrets Manager path: /desktopctl/<owner>/github
+	PublicGitHubSources         bool     // clone public repositories and profiles without SSH credentials
+	AgentSecretPath             string   // AWS Secrets Manager path: /desktopctl/<owner>/agents
+	BridgeEnrollmentSecretPath  string   // separate Secrets Manager JSON secret for Bridge machine login
+	BridgePackageVersion        string   // exact preinstalled Debian version for a bound execution image
+	ProfileSecretPath           string   // selected profile's required AWS Secrets Manager secret
+	DesktopSecretPaths          []string // additional AWS Secrets Manager paths whose JSON keys become ubuntu env vars
+	TailscaleNetwork            string   // optional Tailscale tailnet/network name
+	TailscaleSecretPath         string   // AWS Secrets Manager path containing {"TS_AUTHKEY":"..."}
+	StepCAServerDNS             string   // optional step-ca DNS name
+	StepCAFingerprint           string   // optional step-ca root fingerprint for non-interactive bootstrap
+	StepCAProvisioner           string   // step-ca provisioner used for bridge host certs
+	StepCASecretPath            string   // AWS Secrets Manager path containing {"STEP_CA_PROVISIONER_PASSWORD":"..."}
+	StepCAClients               []StepCAClient
+	AWSRegion                   string
+	Environment                 string
+	BridgeMCPEnvironment        string // optional dev|prod override for the user-level Bridge MCP endpoint
+	PackagesPreInstalled        bool
+	NoDNS                       bool
+	SSHPublicKey                string // ed25519/RSA public key injected into ubuntu's authorized_keys
+	GitUserName                 string // git config user.name written to ubuntu's global git config
+	GitUserEmail                string // git config user.email written to ubuntu's global git config
+	NPMGitHubScopes             []string
 	// SwapSizeGB is the size of the swap file to create in GiB.
 	// 0 means no swap file is created.
 	SwapSizeGB int
@@ -1221,16 +1220,17 @@ runcmd:
     if systemctl is-active --quiet user@${uid}.service; then
       sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/${uid} systemctl --user stop bridgectl.service || exit 1
     fi
-    cat >/usr/local/bin/desktopctl-verified-approvals <<'PY' || exit 1
-{{ indent 4 .VerifiedApprovalsScript }}
-    PY
-    chown root:root /usr/local/bin/desktopctl-verified-approvals
-    chmod 0755 /usr/local/bin/desktopctl-verified-approvals
+    helper=/usr/local/bin/desktopctl-verified-approvals
+    if [ -L "$helper" ] || [ ! -f "$helper" ] || [ ! -x "$helper" ] ||
+       [ "$(stat -c '%u:%g:%a' "$helper")" != "0:0:755" ] ||
+       [ "$(sha256sum "$helper" | cut -d ' ' -f1)" != "{{ .ManagedProviderHelperSHA256 }}" ]; then
+      echo "ERROR: managed provider helper is missing or differs from the selected AMI" >&2
+      exit 1
+    fi
     if [ "$(dpkg-query -W -f='${Version}' bridgectl)" != "{{ .BridgePackageVersion }}" ]; then
       echo "ERROR: unexpected bridgectl package for provider setup" >&2
       exit 1
     fi
-    helper=/usr/local/bin/desktopctl-verified-approvals
 {{- if .VerifiedCodexApprovals}}
     /usr/bin/python3 -I "$helper" --install-codex || exit 1
 {{- end}}
@@ -1710,7 +1710,6 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		PilotDisplayDetectScript string
 		RunnerAgentContextScript string
 		BridgeEnrollScript       string
-		VerifiedApprovalsScript  string
 		PublicNoVNCTLSScript     string
 	}
 	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
@@ -1722,6 +1721,9 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	}
 	if cfg.CodexWorkspaceEdits && !cfg.PackagesPreInstalled {
 		return "", errors.New("provisioning Codex workspace edits requires a managed AMI")
+	}
+	if cfg.ManagedProviderSetup() && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(cfg.ManagedProviderHelperSHA256) {
+		return "", errors.New("managed provider setup requires a valid baked helper SHA-256 from the selected AMI")
 	}
 	if cfg.TrustClaudeWorkspace || cfg.CodexWorkspaceEdits {
 		if cfg.WorkspacePath != "/workspace" || cfg.WorkspaceMode != "local" || cfg.WorkspaceName != "" ||
@@ -1758,7 +1760,6 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		PilotDisplayDetectScript: pilotDisplayDetectScript,
 		RunnerAgentContextScript: runnerAgentContextScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
-		VerifiedApprovalsScript:  verifiedApprovalsScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}
 

@@ -48,7 +48,12 @@ Record the emitted AMI ID. A private build writes AMI history and updates the
 active pin **in the selected config**; using a disposable config avoids changing
 the operator's usual pin before validation. The AMI should be `available`,
 `Public=false`, owned by the expected account, and tagged with the release's
-`DesktopctlVersion`, `DesktopWebVersion`, and `BridgeVersion`.
+`DesktopctlVersion`, `DesktopWebVersion`, `BridgeVersion`, and
+`ManagedProviderHelperSHA256`. The last tag is the SHA-256 of the root-owned
+helper baked at `/usr/local/bin/desktopctl-verified-approvals`. A default
+managed provider setup checks the file against the AMI tag at boot and fails
+closed if it is absent or changed. Older AMIs without the tag do not enable
+the new Codex edits or remote review defaults.
 
 If Ansible Galaxy returns HTTP 503, stage a copy of the same Packer inputs and
 install the collections from the pinned Git commits used by
