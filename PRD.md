@@ -676,6 +676,17 @@ rewrite project-owned configuration in workspace repositories. Existing
 desktops require a separate profile application; editing operator config does
 not change an already-created desktop.
 
+Standard CLI-created desktops use managed provider defaults based on the
+selected bridgectl package. A fresh local workspace with version 1.14.2 or
+newer receives Claude Code folder trust before repository cloning; on a managed
+AMI it also receives Codex workspace edits. Managed images with version
+1.14.3 or newer enable verified Codex and exact Claude command review. These
+review capabilities require an explicit decision for each eligible command;
+desktop creation approves no command. Retained EFS workspaces, older images,
+and execution hosts do not gain local workspace trust or edit permissions by
+default. A restore can replay saved Claude trust but does not inherit Codex
+edits or remote review.
+
 ---
 
 ## Public repository distribution

@@ -217,6 +217,32 @@ func TestCreateReadinessReasonClaudeTrust(t *testing.T) {
 	}
 }
 
+func TestDefaultManagedProviderFeatures(t *testing.T) {
+	for _, name := range []string{"trust-claude-workspace", "codex-workspace-edits", "verified-codex-approvals", "claude-exact-approvals"} {
+		if createCmd.Flags().Lookup(name) != nil {
+			t.Fatalf("obsolete create flag %q remains", name)
+		}
+	}
+	for _, tc := range []struct {
+		name, profile, workspace, version     string
+		preinstalled, trust, edits, approvals bool
+	}{
+		{"managed 1.14.2", "standard", workspaceModeLocal, "1.14.2", true, true, true, false},
+		{"managed 1.14.3", "standard", workspaceModeLocal, "1.14.3", true, true, true, true},
+		{"retained EFS", "standard", workspaceModeEFS, "1.14.3", true, false, false, true},
+		{"older image", "standard", workspaceModeLocal, "1.14.1", true, false, false, false},
+		{"base image", "standard", workspaceModeLocal, "1.14.2", false, true, false, false},
+		{"execution host", executionBootstrapProfile, workspaceModeLocal, "1.14.3", true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trust, edits, approvals := defaultManagedProviderFeatures(tc.profile, tc.workspace, tc.preinstalled, tc.version)
+			if trust != tc.trust || edits != tc.edits || approvals != tc.approvals {
+				t.Fatalf("got trust=%t edits=%t approvals=%t, want %t %t %t", trust, edits, approvals, tc.trust, tc.edits, tc.approvals)
+			}
+		})
+	}
+}
+
 func TestCreateReadinessReasonProviderSetup(t *testing.T) {
 	for _, cfg := range []provision.BootstrapConfig{
 		{CodexWorkspaceEdits: true}, {VerifiedCodexApprovals: true}, {ClaudeExactApprovals: true},
@@ -478,14 +504,6 @@ func TestCreateCmd_npmGitHubScopeFlagsRegistered(t *testing.T) {
 	}
 }
 
-func TestCreateProviderOptionsRequireOperatorOptIn(t *testing.T) {
-	for _, name := range []string{"verified-codex-approvals", "claude-exact-approvals", "codex-workspace-edits"} {
-		if flag := createCmd.Flags().Lookup(name); flag == nil || flag.DefValue != "false" {
-			t.Fatalf("%s must default off", name)
-		}
-	}
-}
-
 func TestCreateCmd_workspaceFlagsRegistered(t *testing.T) {
 	if flag := createCmd.Flags().Lookup("name"); flag == nil {
 		t.Fatal("name flag not registered")
@@ -495,9 +513,6 @@ func TestCreateCmd_workspaceFlagsRegistered(t *testing.T) {
 	}
 	if flag := createCmd.Flags().Lookup("workspace-name"); flag == nil {
 		t.Fatal("workspace-name flag not registered")
-	}
-	if flag := createCmd.Flags().Lookup("trust-claude-workspace"); flag == nil || flag.DefValue != "false" {
-		t.Fatal("Claude workspace trust must be an explicit opt-in")
 	}
 }
 

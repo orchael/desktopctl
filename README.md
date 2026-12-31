@@ -306,77 +306,40 @@ Desktopctl records the enrollment secret's ARN with the desktop so later
 `secrets add` calls can reject name and ARN aliases even after the enrollment
 secret is retired.
 
-### Optional Claude Code workspace trust
+### Managed provider defaults
 
-An operator can grant Claude Code trust for the empty local `/workspace` when
-creating a standard desktop. Only enable this if you trust everyone with
-write access, including members of the `desktop` group and ACL writers.
-Future content in a trusted directory can include executable hooks.
+Standard CLI-created desktops enable provider features according to the
+selected AMI's bridgectl package version. No separate create flags are needed.
+These defaults do not change existing desktops or isolated execution hosts.
+Saved local workspace trust can be replayed on restore; Codex edit and remote
+review settings are not serialized into the restore specification.
 
-```bash
-desktopctl create --github-owner myorg --trust-claude-workspace
-```
+With bridgectl 1.14.2 or newer, a fresh local `/workspace` is trusted for
+Claude Code before repository clones. Future content in a trusted directory
+can include executable hooks, so trust every writer to the workspace. Bootstrap
+requires an empty directory on the root filesystem and stops if trust fails.
+This writes a Claude project entry without changing ACLs, Bridge project
+approvals, or tool permissions. EFS workspaces and older AMIs retain their
+existing trust setting.
 
-Use a rebuilt AMI with bridgectl 1.14.2 or newer, or use a base image with
-`--bootstrap-packages` once 1.14.2 is available in the package repository.
-The option requires a stable, numeric package version. An existing AMI keeps
-its own package version. The option defaults off and the console does not
-supply it. Retained EFS workspaces and isolated execution hosts reject it.
+On a managed AMI with bridgectl 1.14.2 or newer, a fresh local workspace also
+gets the Codex `edit` preset. Bridgectl uses `workspace-write` and `on-request`
+for routine edits, builds, and tests. Bootstrap rejects unexpected ACL writers,
+custom launchers, fallbacks, and conflicting Codex policies. Network access,
+writes outside the sandbox, and other escalations may still require a decision.
+EFS workspaces and older AMIs retain their existing Codex policy.
 
-After seeding the Ubuntu user's Claude settings, cloud-init runs
-`bridgectl provider trust-claude-workspace --allow-shared-workspace /workspace`
-as `ubuntu` before repository clones and daemon startup. Provisioning stops
-if the workspace is mounted separately, contains files, or fails the trust
-checks. This writes one Claude project entry. It leaves workspace permissions,
-Bridge project approvals, and tool permissions unchanged. Configure Bridge
-machine enrollment separately as described above.
+### Remote command review defaults
 
-### Optional Codex workspace edits
-
-Only use `--codex-workspace-edits` on a fresh, single-tenant standard desktop
-where you trust every workspace writer, including members of the `desktop`
-group. Use this CLI build and an AMI rebuilt from this checkout with the
-provider helper and bridgectl 1.14.2 or newer. This option defaults off.
-
-```bash
-desktopctl create --ami "$AMI_ID" --github-owner myorg --codex-workspace-edits
-```
-
-Before cloning repositories, bootstrap requires an empty local `/workspace`
-on the root filesystem. It rejects retained or externally mounted workspaces,
-unexpected ACL writers, custom launchers, fallbacks and conflicting Codex
-policies, including the `review` preset. Only choose repositories you trust.
-The option leaves folder trust, Bridge project approvals and ACLs unchanged.
-Execution hosts and restored desktops do not inherit it.
-
-The ordinary `codex` provider keeps its packaged launcher and gets
-`agent: codex` and `permission_preset: edit`. Bridgectl applies
-`workspace-write` and `on-request` for routine edits, builds and tests.
-Network access, writes outside the sandbox and other escalations may still
-require a decision. This option grants no remote decision authority.
-
-### Optional remote command review
-
-These operator flags require an updated CLI and a standard managed AMI built
-with the approval provisioning helper and stable bridgectl 1.14.3 or newer.
-The default image pin stays at 1.14.2 until that release is available. After
-publication, build the image with `-var 'bridgectl_version=v1.14.3'` and
-select the resulting AMI. Run the normal AMI smoke tests before promotion.
-
-```bash
-desktopctl create --ami "$AMI_ID" --github-owner myorg \
-  --verified-codex-approvals --claude-exact-approvals
-```
+With a managed AMI built with the approval provisioning helper and bridgectl
+1.14.3 or newer, standard CLI-created desktops enable one-time remote review
+for verified Codex commands and interactive Claude exact Bash commands. The
+default image pin remains 1.14.2 until a compatible release is published and
+tested. AMIs with 1.14.2 do not enable remote command review.
 
 For AMIs without a visible `BridgeVersion` tag, supply the actual installed
-version, for example `--bridge-package-version 1.14.3`. This argument does
-not upgrade the image. Add `--codex-workspace-edits` for routine work on a
-dedicated desktop. The separate review flags still require 1.14.3 or newer.
-
-Pass either flag separately to limit review to that provider. Both default
-off. Only CLI creation accepts these flags. The console, restored desktops
-and isolated execution hosts do not inherit them. EFS storage does not grant
-folder trust. Add `--trust-claude-workspace` only under the conditions above.
+version with `--bridge-package-version`. This argument does not upgrade the
+image. EFS storage does not grant Claude folder trust or Codex workspace edits.
 
 - Codex requires Linux amd64 and kernel support for `SO_PEERPIDFD`. Bootstrap
   downloads the official [Codex 0.174.0 release](https://github.com/openai/codex/releases/tag/rust-v0.174.0)
@@ -390,7 +353,7 @@ folder trust. Add `--trust-claude-workspace` only under the conditions above.
 
 The user service drop-in `zzz-approvals.conf` sets
 `BRIDGECTL_VERIFIED_CODEX_APPROVALS=1` and/or
-`BRIDGECTL_CLAUDE_EXACT_APPROVALS=1` only for selected providers. It removes
+`BRIDGECTL_CLAUDE_EXACT_APPROVALS=1` on supported managed images. It removes
 the development-only experimental flag and any disabled gates. Keep these
 settings out of credential secrets. The service reads
 `persistence.db_path` from `~/.config/bridgectl/config.yaml` and requires
@@ -400,8 +363,8 @@ happens after startup and grants no command approval.
 Check the session's advertised capabilities, then inspect the exact pending
 request. Only approve or reject an eligible, complete, unredacted request after
 reviewing command, directory and scope. An empty decision list requires local
-review. Neither flag changes sandbox settings, saves a decision, or approves
-any command automatically.
+review. These defaults neither save a decision nor approve a command
+automatically.
 
 ### Noninteractive setup
 

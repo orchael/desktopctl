@@ -1568,8 +1568,8 @@ runcmd:
 final_message: "desktopctl bootstrap complete for {{ .DesktopID }}"
 `
 
-// Use only stable, numeric releases for features added in the 1.14 series.
-func supportsBridgePatch(version string, minimumPatch int) bool {
+// SupportsBridgePatch accepts stable numeric releases with the required 1.14 patch features.
+func SupportsBridgePatch(version string, minimumPatch int) bool {
 	var major, minor, patch int
 	if _, err := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch); err != nil ||
 		fmt.Sprintf("%d.%d.%d", major, minor, patch) != version || minor < 0 || patch < 0 {
@@ -1684,7 +1684,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 	if cfg.BridgePackageVersion != "" {
 		bridgePackageVersion = cfg.BridgePackageVersion
 	}
-	if cfg.RemoteApprovals() && (!cfg.PackagesPreInstalled || !supportsBridgePatch(bridgePackageVersion, 3)) {
+	if cfg.RemoteApprovals() && (!cfg.PackagesPreInstalled || !SupportsBridgePatch(bridgePackageVersion, 3)) {
 		return "", errors.New("remote approvals require a managed AMI with stable bridgectl 1.14.3 or newer")
 	}
 	if cfg.CodexWorkspaceEdits && !cfg.PackagesPreInstalled {
@@ -1695,7 +1695,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 			cfg.EFSFileSystemID != "" || cfg.EFSAccessPointID != "" {
 			return "", errors.New("provider setup requires a fresh local /workspace")
 		}
-		if !supportsBridgePatch(bridgePackageVersion, 2) {
+		if !SupportsBridgePatch(bridgePackageVersion, 2) {
 			return "", errors.New("provider setup requires a stable bridgectl release 1.14.2 or newer")
 		}
 	}
