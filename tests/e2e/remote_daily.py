@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+import yaml
+
 
 def command(args, *, timeout=45):
     result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
@@ -170,17 +172,35 @@ def provider_session(provider, workspace):
 
     prompt, marker = provider_challenge()
     env = os.environ.copy()
+    binary, configured_args = provider_launcher(provider)
     if provider == "codex":
         env["CODEX_HOME"] = "/home/ubuntu/.config/bridgectl/codex-home"
-        args = ["/opt/bridgectl/node_modules/.bin/codex", "exec", "--skip-git-repo-check",
+        args = [binary, *configured_args, "exec", "--skip-git-repo-check",
                 "-C", str(workspace), prompt]
     else:
         env = claude_environment()
-        args = ["/opt/bridgectl/node_modules/.bin/claude", "--print", prompt]
+        args = [binary, *configured_args, "--print", prompt]
     result = subprocess.run(args, cwd=workspace, env=env, capture_output=True,
                             timeout=90, check=False)
     if result.returncode or result.stdout.decode(errors="replace").strip() != marker:
         raise RuntimeError("provider did not answer challenge")
+
+
+def provider_launcher(provider):
+    try:
+        config = yaml.safe_load(Path("/home/ubuntu/.config/bridgectl/config.yaml").read_text(encoding="utf-8"))
+        selected = config["providers"][provider]
+        binary, args = selected["binary"], selected.get("args", [])
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
+        raise RuntimeError("provider launcher is unavailable") from error
+    if not isinstance(binary, str) or not binary.startswith("/") or not isinstance(args, list) or not all(isinstance(value, str) for value in args):
+        raise RuntimeError("provider launcher is invalid")
+    return binary, args
+
+
+def provider_version_command(provider):
+    binary, args = provider_launcher(provider)
+    return [binary, *args, "--version"]
 
 
 def main(workspace):
@@ -196,8 +216,8 @@ def main(workspace):
         ("bridge-doctor", ["bridgectl", "doctor", "--json"]),
         ("bridge-server", ["bridgectl", "server", "status"]),
         ("bridge-sessions", ["bridgectl", "session", "list"]),
-        ("codex-version", ["/opt/bridgectl/node_modules/.bin/codex", "--version"]),
-        ("claude-version", ["/opt/bridgectl/node_modules/.bin/claude", "--version"]),
+        ("codex-version", provider_version_command("codex")),
+        ("claude-version", provider_version_command("claude")),
         ("opencode-version", ["/opt/bridgectl/node_modules/.bin/opencode", "--version"]),
         ("pilot-registration", ["desktopctl-pilot-mcp-setup", "--status"]),
         ("git", ["git", "-C", str(workspace), "rev-parse", "--is-inside-work-tree"]),

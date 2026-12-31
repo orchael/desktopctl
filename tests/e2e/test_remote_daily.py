@@ -30,9 +30,10 @@ class DailyRemoteTest(unittest.TestCase):
                     (session_id + "  codex  running  idle\n").encode(), b"stopped",
                 ]
                 with mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", marker)), \
+                     mock.patch.object(DAILY, "provider_launcher", return_value=("/opt/desktopctl-verified/codex/0.174.0/codex", [])), \
                      mock.patch.object(DAILY, "command", side_effect=bridge_calls) as bridge, \
                      mock.patch.object(DAILY.subprocess, "run", return_value=SimpleNamespace(
-                         returncode=0, stdout=answer.encode())):
+                         returncode=0, stdout=answer.encode())) as launch:
                     if expected_success:
                         DAILY.provider_session("codex", Path("/workspace/desktopctl"))
                     else:
@@ -40,10 +41,13 @@ class DailyRemoteTest(unittest.TestCase):
                             DAILY.provider_session("codex", Path("/workspace/desktopctl"))
                     self.assertEqual(bridge.call_args_list[-1].args[0],
                                      ["bridgectl", "session", "stop", session_id])
+                    self.assertEqual(launch.call_args.args[0][0],
+                                     "/opt/desktopctl-verified/codex/0.174.0/codex")
 
     def test_provider_rejects_failed_or_timed_out_cli(self):
         with mock.patch.object(DAILY, "bridge_provider_session"), \
-             mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", "answer")):
+             mock.patch.object(DAILY, "provider_challenge", return_value=("challenge", "answer")), \
+             mock.patch.object(DAILY, "provider_launcher", return_value=("/opt/desktopctl-verified/codex/0.174.0/codex", [])):
             for outcome in (SimpleNamespace(returncode=1, stdout=b"answer\n"),
                             subprocess.TimeoutExpired("codex", 90)):
                 with self.subTest(outcome=type(outcome).__name__), \
@@ -85,6 +89,14 @@ class DailyRemoteTest(unittest.TestCase):
             with mock.patch.object(DAILY, "Path", side_effect=[base, override]):
                 env = DAILY.claude_environment()
             self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "override")
+
+    def test_provider_launcher_uses_configured_binary_and_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.yaml"
+            config.write_text("providers:\n  codex:\n    binary: /opt/desktopctl-verified/codex/0.174.0/codex\n    args: []\n")
+            with mock.patch.object(DAILY, "Path", return_value=config):
+                self.assertEqual(DAILY.provider_version_command("codex"),
+                                 ["/opt/desktopctl-verified/codex/0.174.0/codex", "--version"])
 
     def test_pilot_reply_uses_matching_request_id(self):
         reader, writer = os.pipe()
