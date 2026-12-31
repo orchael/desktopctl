@@ -831,7 +831,7 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		start := strings.Index(out, "systemctl --user start bridgectl")
 		active := strings.Index(out, "systemctl --user is-active --quiet bridgectl")
 		enroll := strings.Index(out, "# --- enroll this desktop in Bridge")
-		if !(install < check && check < unit && unit < start && start < active && active < enroll) {
+		if install >= check || check >= unit || unit >= start || start >= active || active >= enroll {
 			t.Fatalf("incorrect daemon approval sequence for %+v", tc)
 		}
 		var doc struct {
@@ -842,7 +842,7 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		}
 		for _, entry := range doc.RunCmd {
 			block, ok := entry.(string)
-			if !ok || !(strings.Contains(block, "desktopctl-verified-approvals") || strings.Contains(block, "zzz-approvals.conf")) {
+			if !ok || !strings.Contains(block, "desktopctl-verified-approvals") && !strings.Contains(block, "zzz-approvals.conf") {
 				continue
 			}
 			cmd := exec.Command("sh", "-n")
