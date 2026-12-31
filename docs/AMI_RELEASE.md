@@ -101,7 +101,8 @@ automated daily scenarios use EFS and cannot exercise the new local trust and
 edit defaults. This check reads the resulting Claude trust entry, configured
 native Codex launcher, checksum, permissions, and live daemon gates; then the
 daily probe challenges both configured provider launchers. Use the dev profile
-and the SSH key from the selected desktopctl config:
+and the SSH key from the selected desktopctl config. Disable any configured
+desktop setup profile for this baseline defaults test:
 
 ```bash
 (
@@ -119,6 +120,7 @@ PY
 printf 'Local smoke desktop name: %s\n' "$local_name"
 bin/desktopctl --config "$candidate_config" --profile marka create \
   --env dev --name "$local_name" --github-owner orchael --workspace-mode local \
+  --desktop-profile '' \
   --repo github.com/orchael/desktopctl --instance-type m7i.large \
   --ami AMI_ID --json > "$local_result"
 local_id=$(jq -r .desktop_id "$local_result")
