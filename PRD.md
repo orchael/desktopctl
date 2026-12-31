@@ -684,8 +684,8 @@ AMI it also receives Codex workspace edits. Managed images with version
 review capabilities require an explicit decision for each eligible command;
 desktop creation approves no command. Retained EFS workspaces, older images,
 and execution hosts do not gain local workspace trust or edit permissions by
-default. A restore can replay saved Claude trust but does not inherit Codex
-edits or remote review.
+default. Local workspaces cannot currently be parked, and restores do not
+inherit Codex edits or remote review.
 
 ---
 

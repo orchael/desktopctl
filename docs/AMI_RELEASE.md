@@ -21,6 +21,13 @@ testing: the E2E runner verifies the tag commit, the CLI's Go VCS revision,
 and its clean build metadata before recording promotion eligibility. Run `go test ./...` and the
 relevant web checks before the GitHub release; the publish jobs run them again
 from the tag.
+The provider helper's offline tests use Python 3 and the pinned PyYAML version
+in `tests/e2e/requirements.txt`:
+
+```bash
+python3 -m pip install --requirement tests/e2e/requirements.txt
+python3 -m unittest discover -s internal/provision -p 'verified_approvals_test.py'
+```
 
 ## 2. Build a private candidate
 

@@ -804,7 +804,7 @@ func TestCodexWorkspaceEditsIndependentOfReview(t *testing.T) {
 	if !strings.Contains(out, "UnsetEnvironment=BRIDGE_CODEX_UNPROTECTED") || guard < 0 || guard >= check || check >= clone || clone >= strings.Index(out, "systemctl --user start bridgectl") {
 		t.Fatal("workspace checks must run on a local empty desktop before clone and startup")
 	}
-	for _, disabled := range []string{"--install-codex", "APPROVALS=1", "trust-claude-workspace"} {
+	for _, disabled := range []string{`/usr/bin/python3 -I "$helper" --install-codex`, "APPROVALS=1", "trust-claude-workspace"} {
 		if strings.Contains(out, disabled) {
 			t.Fatalf("unexpected provisioning with edit alone: %s", disabled)
 		}
@@ -883,6 +883,10 @@ func TestRemoteApprovalProvisioning(t *testing.T) {
 		if !cfg.RemoteApprovals() {
 			continue
 		}
+		if !strings.Contains(out, "cat >/usr/local/bin/desktopctl-verified-approvals <<'PY' || exit 1") ||
+			!strings.Contains(out, "chown root:root /usr/local/bin/desktopctl-verified-approvals") {
+			t.Fatal("provider helper must be installed in a root-owned directory")
+		}
 		check := strings.Index(out, `sudo -H -u ubuntu /usr/bin/python3 -I "$helper"`+tc.args+" || exit 1")
 		unit := strings.Index(out, "zzz-approvals.conf")
 		start := strings.Index(out, "systemctl --user start bridgectl")
@@ -933,13 +937,6 @@ func TestRemoteApprovalsRejectUnsupportedImagesAndExecution(t *testing.T) {
 	data, err := json.Marshal(cfg)
 	if err != nil || strings.Contains(string(data), "Approvals") {
 		t.Fatal("remote approval opt-ins must stay out of restore settings")
-	}
-}
-
-func TestVerifiedApprovalHelper(t *testing.T) {
-	cmd := exec.Command("python3", "-B", "-m", "unittest", "verified_approvals_test")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("approval helper: %s (%v)", output, err)
 	}
 }
 

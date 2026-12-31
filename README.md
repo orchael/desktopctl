@@ -311,8 +311,8 @@ secret is retired.
 Standard CLI-created desktops enable provider features according to the
 selected AMI's bridgectl package version. No separate create flags are needed.
 These defaults do not change existing desktops or isolated execution hosts.
-Saved local workspace trust can be replayed on restore; Codex edit and remote
-review settings are not serialized into the restore specification.
+Local workspaces cannot currently be parked, and Codex edit and remote review
+settings are not serialized into restore specifications.
 
 With bridgectl 1.14.2 or newer, a fresh local `/workspace` is trusted for
 Claude Code before repository clones. Future content in a trusted directory
@@ -331,8 +331,8 @@ EFS workspaces and older AMIs retain their existing Codex policy.
 
 ### Remote command review defaults
 
-With a managed AMI built with the approval provisioning helper and bridgectl
-1.14.3 or newer, standard CLI-created desktops enable one-time remote review
+With a managed AMI and bridgectl 1.14.3 or newer, standard CLI-created desktops
+enable one-time remote review
 for verified Codex commands and interactive Claude exact Bash commands. The
 default image pin remains 1.14.2 until a compatible release is published and
 tested. AMIs with 1.14.2 do not enable remote command review.

@@ -31,6 +31,9 @@ var bridgeEnrollScript string
 //go:embed runner_agent_context.py
 var runnerAgentContextScript string
 
+//go:embed verified_approvals.py
+var verifiedApprovalsScript string
+
 const (
 	// BridgectlVersion must match bridgectl_version in packer/variables.pkrvars.hcl.
 	BridgectlVersion      = "v1.14.2"
@@ -1196,6 +1199,11 @@ runcmd:
 {{- if .ManagedProviderSetup}}
   # --- opt-in provider settings, separate from onboarding and enrollment ---
   - |
+    cat >/usr/local/bin/desktopctl-verified-approvals <<'PY' || exit 1
+{{ indent 4 .VerifiedApprovalsScript }}
+    PY
+    chown root:root /usr/local/bin/desktopctl-verified-approvals
+    chmod 0755 /usr/local/bin/desktopctl-verified-approvals
     if [ "$(dpkg-query -W -f='${Version}' bridgectl)" != "{{ .BridgePackageVersion }}" ]; then
       echo "ERROR: unexpected bridgectl package for provider setup" >&2
       exit 1
@@ -1678,6 +1686,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		PilotDisplayDetectScript string
 		RunnerAgentContextScript string
 		BridgeEnrollScript       string
+		VerifiedApprovalsScript  string
 		PublicNoVNCTLSScript     string
 	}
 	bridgePackageVersion := strings.TrimPrefix(BridgectlVersion, "v")
@@ -1713,6 +1722,7 @@ func RenderCloudInit(cfg *BootstrapConfig) (string, error) {
 		PilotDisplayDetectScript: pilotDisplayDetectScript,
 		RunnerAgentContextScript: runnerAgentContextScript,
 		BridgeEnrollScript:       bridgeEnrollScript,
+		VerifiedApprovalsScript:  verifiedApprovalsScript,
 		PublicNoVNCTLSScript:     publicNoVNCTLSScript,
 	}
 
